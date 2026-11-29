@@ -228,6 +228,15 @@ python -m photo_cropper.cli -i ./scans -o ./out --preset "High Quality Portrait"
 python -m photo_cropper.cli -i ./scans -o ./out --config ./my_settings.json --jobs 4
 ```
 
+### 9. Exit Codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success (includes partial success, unless `--strict-partial` is used) |
+| `1` | Failure (fatal error or failed files present) |
+| `2` | Configuration/path error (blocked before starting) |
+| `130` | User cancellation (Ctrl+C). Cancellation takes precedence even if failed files exist |
+
 ---
 
 ## 🔬 Detection Engine & Tuning Guide

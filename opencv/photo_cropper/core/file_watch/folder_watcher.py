@@ -352,6 +352,22 @@ class FolderWatcher(QObject):
     def get_watched_directories(self) -> List[str]:
         return self._watcher.directories()
 
+    def rescan_known_directories(self) -> None:
+        """Re-check watched directories for files missed by Qt signals.
+
+        Reconciliation fallback for file-system events that
+        ``QFileSystemWatcher`` never delivered (ISSUE-002). Cheap when
+        nothing changed: one directory listing per watched directory.
+        """
+        if not self._is_watching:
+            return
+        for directory in list(self._watcher.directories()):
+            if self._is_excluded_path(directory):
+                continue
+            if self._recursive:
+                self._refresh_recursive_directories(directory)
+            self._check_for_new_files(directory)
+
     def add_directory(self, path: str) -> bool:
         if not os.path.isdir(path) or self._is_excluded_path(path):
             return False

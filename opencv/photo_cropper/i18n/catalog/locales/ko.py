@@ -249,6 +249,7 @@ TRANSLATIONS.update(
         "settings.face_enable.tooltip": "인물 사진에서 얼굴이 잘리지 않도록 자를 영역을 조정합니다.",
         "settings.face_use_dnn": "정밀 얼굴 인식 사용 (처음 한 번 모델 다운로드)",
         "settings.face_use_dnn.tooltip": "더 정확한 방식으로 얼굴을 찾습니다. 다운로드에 실패하면 기본 방식으로 자동 전환됩니다.",
+        "settings.face_use_dnn.unavailable_tooltip": "이 OpenCV 빌드에서는 DNN을 사용할 수 없어 기본(Haar) 방식으로 동작합니다.",
         "settings.face_auto_orient": "얼굴 방향에 맞춰 자동 회전",
         "settings.face_enhance": "얼굴 부분 보정",
         "settings.face_min_size": "최소 얼굴 크기 (px):",

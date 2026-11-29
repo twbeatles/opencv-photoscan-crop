@@ -380,8 +380,44 @@ def _test_multi_photo_perspective_crop_path() -> None:
     assert abs(crop.shape[0] - int(round(exp_h))) <= 40
 
 
+def _test_multi_photo_fallback_toggle() -> None:
+    import os
+    import tempfile
+    from unittest.mock import patch
+
+    from ..core.batch import BatchProcessor, ProcessStatus
+    from ..core.settings_model import AppSettings
+
+    settings = AppSettings()
+    settings.multi_photo.enabled = True
+    settings.multi_photo.fallback_to_single = False
+
+    processor = BatchProcessor(settings)
+
+    with tempfile.TemporaryDirectory(prefix="photocropper_multi_fallback_") as td:
+        in_dir = os.path.join(td, "in")
+        out_dir = os.path.join(td, "out")
+        os.makedirs(in_dir, exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+        src = os.path.join(in_dir, "page.jpg")
+        with open(src, "wb") as handle:
+            handle.write(b"placeholder")
+
+        with patch.object(
+            BatchProcessor,
+            "_process_multi_photo",
+            side_effect=RuntimeError("boom"),
+        ):
+            result = processor.process_single(src, out_dir)
+        # ISSUE-008: with the fallback disabled the file must fail
+        # instead of being silently reprocessed in single mode.
+        assert result.status == ProcessStatus.FAILED, result.message
+        assert "멀티포토 처리 오류" in result.message
+
+
 __all__ = [
     "_test_multi_photo_close_gap_split",
+    "_test_multi_photo_fallback_toggle",
     "_test_multi_photo_merge_distance_and_separate_folders",
     "_test_multi_photo_uses_shared_loader",
     "_test_multi_photo_status_variants_and_partial_index_behavior",

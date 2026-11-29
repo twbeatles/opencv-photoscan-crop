@@ -453,3 +453,102 @@ def _test_folder_watcher_recursive_excluded_roots() -> None:
             watcher.deleteLater()
             if owned_app:
                 app.quit()
+
+
+def _test_watch_stale_result_dropped_after_restart() -> None:
+    import os
+    import tempfile
+
+    app, owned_app = _ensure_qt_app("watch stale generation test")
+    if app is None:
+        return
+
+    from ..core.file_watch.auto_processor import AutoProcessor
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="photocropper_watch_gen_") as td:
+            watch_dir = os.path.join(td, "watch")
+            out_dir = os.path.join(td, "out")
+            os.makedirs(watch_dir, exist_ok=True)
+            os.makedirs(out_dir, exist_ok=True)
+
+            completed = []
+            proc = AutoProcessor(
+                watch_path=watch_dir,
+                output_path=out_dir,
+                process_callback=lambda _src, _dst: True,
+                rescan_interval_s=0,
+            )
+            proc.processing_completed.connect(
+                lambda path, ok: completed.append((path, ok))
+            )
+            assert proc.start()
+            first_generation = proc._generation
+            assert first_generation >= 1
+
+            proc.stop()
+            assert proc._generation == first_generation + 1
+            assert proc.start()
+            assert proc._generation == first_generation + 2
+
+            # A worker submitted in the first session completes now.
+            proc._handle_worker_result(
+                "stale.jpg", True, "success", "", 0, first_generation
+            )
+            assert completed == []
+            assert proc._active_future is None
+
+            # Current-generation results still flow through.
+            proc._handle_worker_result(
+                "fresh.jpg", True, "success", "", 0, proc._generation
+            )
+            assert completed == [("fresh.jpg", True)]
+
+            proc.stop()
+            proc.deleteLater()
+    finally:
+        if owned_app:
+            app.quit()
+
+
+def _test_watch_rescan_picks_up_missed_file() -> None:
+    import os
+    import tempfile
+
+    app, owned_app = _ensure_qt_app("watch rescan test")
+    if app is None:
+        return
+
+    from ..core.file_watch.auto_processor import AutoProcessor
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="photocropper_watch_rescan_") as td:
+            watch_dir = os.path.join(td, "watch")
+            out_dir = os.path.join(td, "out")
+            os.makedirs(watch_dir, exist_ok=True)
+            os.makedirs(out_dir, exist_ok=True)
+
+            proc = AutoProcessor(
+                watch_path=watch_dir,
+                output_path=out_dir,
+                process_callback=lambda _src, _dst: True,
+                rescan_interval_s=0,
+            )
+            try:
+                assert proc.start()
+                # Simulate a file that arrived without any Qt signal.
+                sample = os.path.join(watch_dir, "missed.jpg")
+                with open(sample, "wb") as handle:
+                    handle.write(b"fakejpg")
+                assert sample not in proc._watcher._known_files
+
+                proc._rescan_if_idle()
+
+                assert sample in proc._watcher._known_files
+                assert sample in proc._watcher._pending_files
+            finally:
+                proc.stop()
+                proc.deleteLater()
+    finally:
+        if owned_app:
+            app.quit()

@@ -102,28 +102,124 @@ def _test_preview_single_pass() -> None:
             assert max(pw, ph) <= 256
 
 
+def _test_dnn_availability_matches_opencv_build() -> None:
+    import cv2
+
+    from ..core.face.model_store import is_yunet_available
+
+    assert is_yunet_available() is (
+        getattr(cv2, "FaceDetectorYN_create", None) is not None
+    )
+
+
+def _test_yunet_detector_unit_with_stub() -> None:
+    import numpy as np
+
+    from ..core.face.detect_yunet import detect_faces_yunet
+
+    class FakeYuNet:
+        def __init__(self) -> None:
+            self.sizes = []
+
+        def setInputSize(self, size) -> None:
+            self.sizes.append(tuple(size))
+
+        def detect(self, _image):
+            import numpy as _np
+
+            # [x, y, w, h, r_ex, r_ey, l_ex, l_ey, n_x, n_y,
+            #  r_mx, r_my, l_mx, l_my, score]
+            return 0, _np.array(
+                [
+                    [10.0, 20.0, 60.0, 60.0, 50.0, 40.0, 25.0, 40.0,
+                     38.0, 55.0, 30.0, 65.0, 46.0, 65.0, 0.95],
+                    [10.0, 20.0, 60.0, 60.0, 50.0, 40.0, 25.0, 40.0,
+                     38.0, 55.0, 30.0, 65.0, 46.0, 65.0, 0.10],
+                    [10.0, 20.0, 8.0, 8.0, 14.0, 24.0, 20.0, 24.0,
+                     17.0, 26.0, 15.0, 28.0, 19.0, 28.0, 0.99],
+                ],
+                dtype=_np.float32,
+            )
+
+    stub = FakeYuNet()
+    img = np.full((240, 320, 3), 127, dtype=np.uint8)
+    faces = detect_faces_yunet(
+        img, stub, min_face_size=30, confidence_threshold=0.55
+    )
+    # One high-confidence face passes; low score and tiny box are dropped.
+    assert len(faces) == 1
+    face = faces[0]
+    assert (face.x, face.y, face.width, face.height) == (10, 20, 60, 60)
+    assert abs(face.confidence - 0.95) < 1e-6
+    # Both eye landmarks are kept and sorted left-first by the caller.
+    assert len(face.eyes) == 2
+    assert stub.sizes[-1] == (320, 240)
+
+    assert detect_faces_yunet(img, None) == []
+
+
+def _test_yunet_end_to_end_or_clean_fallback() -> None:
+    import numpy as np
+
+    from ..core.face.detector import FaceDetector
+
+    detector = FaceDetector(use_dnn=True, min_face_size=30)
+    if detector._yunet_detector is not None:
+        assert detector._dnn_backend == "yunet"
+    else:
+        # Offline or download failure: no model on disk, clean fallback.
+        assert detector._dnn_backend in ("caffe", "haar")
+
+    img = np.full((240, 240, 3), 127, dtype=np.uint8)
+    result = detector.detect(img, detect_eyes=True, suggest_crop=False)
+    assert result is not None
+    assert isinstance(result.faces, list)
+
+
+def _test_yunet_eyes_skip_haar_eye_cascade() -> None:
+    import numpy as np
+
+    from ..core.face.detector import EyeRect, FaceDetector, FaceRect
+
+    detector = FaceDetector(use_dnn=False)
+
+    calls = []
+    detector._detect_faces_cascade = lambda _img: [
+        FaceRect(x=10, y=10, width=100, height=100,
+                 eyes=[EyeRect(20, 30, 8, 8), EyeRect(70, 32, 8, 8)])
+    ]
+    detector._detect_eyes = lambda _gray, _face: calls.append(1) or []
+
+    img = np.full((240, 240, 3), 180, dtype=np.uint8)
+    result = detector.detect(img, detect_eyes=True, suggest_crop=False)
+    assert result.has_faces
+    # Landmark eyes are kept; the Haar eye cascade never runs.
+    assert calls == []
+    assert len(result.faces[0].eyes) == 2
+    assert abs(float(result.rotation_angle)) < 45.0
+
+
 def _test_face_dnn_fallback_when_download_fails() -> None:
+    from unittest.mock import patch
+
     import numpy as np
 
     from ..core.face import detector as fd_mod
 
-    original = fd_mod.FaceDetector._ensure_dnn_models
-
-    def _fail_models(cls):  # type: ignore[override]
-        raise RuntimeError("forced model download failure")
-
-    fd_mod.FaceDetector._ensure_dnn_models = classmethod(_fail_models)
-    try:
+    with patch.object(
+        fd_mod,
+        "ensure_yunet_model",
+        side_effect=RuntimeError("forced model download failure"),
+    ):
         detector = fd_mod.FaceDetector(use_dnn=True, min_face_size=30)
         assert detector.use_dnn is True
-        assert detector._dnn_net is None  # Fallback path expected
+        assert detector._yunet_detector is None  # Fallback path expected
+        assert detector._dnn_backend == "haar"
 
         img = np.full((240, 240, 3), 127, dtype=np.uint8)
         result = detector.detect(img, detect_eyes=False, suggest_crop=False)
         assert result is not None
         assert isinstance(result.faces, list)
-    finally:
-        fd_mod.FaceDetector._ensure_dnn_models = original
 
 
 def _test_face_rotation_uses_primary_face() -> None:

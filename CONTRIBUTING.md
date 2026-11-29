@@ -14,7 +14,7 @@ pwsh -File scripts/verify.ps1
 bash scripts/verify.sh
 ```
 
-Runs: `compileall` → `photo_cropper.selftest` → `pytest` (unit) → `pyright`.
+Runs: `compileall` → `photo_cropper.selftest` → `pytest` (unit) → `ruff` → `pyright`.
 
 Optional fast type-only check (same config CI uses):
 

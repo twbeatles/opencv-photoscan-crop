@@ -89,8 +89,16 @@ class BatchProcessorSingleFileMixin:
                         status=ProcessStatus.SKIPPED,
                         message=f"파일 크기 제한 초과 ({size_mb:.1f}MB)",
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                # ISSUE-004: never silently bypass the size guard. A file
+                # whose size cannot be determined is skipped instead of
+                # being processed unbounded.
+                self._log(f"  건너뜀: 파일 크기 확인 실패 - {exc}", "warning")
+                return FileResult(
+                    filename=display_name,
+                    status=ProcessStatus.SKIPPED,
+                    message=f"파일 크기 확인 실패로 건너뜀 ({exc})",
+                )
 
         # Skip already processed files
         if self.settings.filter.skip_processed:
@@ -214,6 +222,18 @@ class BatchProcessorSingleFileMixin:
                         )
                 return multi_result
             except Exception as e:
+                if not bool(
+                    getattr(
+                        self.settings.multi_photo, "fallback_to_single", True
+                    )
+                ):
+                    self._log(f"  ✗ 멀티포토 처리 오류: {e}", "error")
+                    return FileResult(
+                        filename=display_name,
+                        status=ProcessStatus.FAILED,
+                        message=f"멀티포토 처리 오류: {e}",
+                        processing_time_ms=(time.time() - start_time) * 1000,
+                    )
                 self._log(f"  멀티포토 처리 오류: {e}, 단일 모드로 전환", "warning")
 
         # Process image (standard single-photo mode)

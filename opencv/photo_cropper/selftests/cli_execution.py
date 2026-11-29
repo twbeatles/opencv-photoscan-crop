@@ -528,3 +528,62 @@ def _test_management_preflight_file_batch_guard() -> None:
             failed_folder_name="_failed",
         )
         assert mixed.ok is False
+
+
+def _test_cli_job_tracking_failure_warns_and_continues() -> None:
+    import io
+    import os
+    import tempfile
+    from contextlib import redirect_stderr
+    from unittest.mock import patch
+
+    from .. import cli as cli_mod
+    from ..core import batch as batch_mod
+
+    class FakeProgress:
+        processed = 1
+        success = 1
+        partial_success = 0
+        failed = 0
+        skipped = 0
+        is_cancelled = False
+
+    class FakeProcessor:
+        def __init__(self, _settings):
+            self._progress = FakeProgress()
+
+        def set_callbacks(self, **_kwargs):
+            return None
+
+        def start_async(self, _input, _output):
+            return True
+
+        @property
+        def is_running(self):
+            return False
+
+        @property
+        def progress(self):
+            return self._progress
+
+    with tempfile.TemporaryDirectory(prefix="photocropper_cli_nojob_") as td:
+        in_dir = os.path.join(td, "in")
+        out_dir = os.path.join(td, "out")
+        os.makedirs(in_dir, exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+
+        parser = cli_mod.create_parser()
+        args = parser.parse_args(["-i", in_dir, "-o", out_dir])
+        error_buffer = io.StringIO()
+        with (
+            patch.object(batch_mod, "BatchProcessor", FakeProcessor),
+            patch(
+                "photo_cropper.core.library.get_library_repository",
+                side_effect=RuntimeError("db locked"),
+            ),
+            redirect_stderr(error_buffer),
+        ):
+            code = cli_mod.process_batch(args)
+        # ISSUE-007: the run succeeds, but the history gap is explicit.
+        assert code == 0
+        assert "job tracking unavailable" in error_buffer.getvalue()

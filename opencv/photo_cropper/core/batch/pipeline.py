@@ -164,6 +164,9 @@ class BatchProcessorPipelineMixin:
                 enhanced,
                 adjust_exposure=bool(getattr(se, "adjust_exposure", True)),
                 adjust_color_balance=bool(getattr(se, "adjust_color_balance", True)),
+                normalize_lighting=bool(
+                    getattr(se, "normalize_lighting", False)
+                ),
                 strength=int(getattr(se, "strength", 50)),
             )
             self._log(f"  ✨ 스마트 보정 적용: {preset.value}", "info")

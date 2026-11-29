@@ -248,6 +248,7 @@ TRANSLATIONS = {
     "settings.face_enable.tooltip": "Optimize portrait images using detected faces.",
     "settings.face_use_dnn": "Use DNN face detection (downloads model on first use)",
     "settings.face_use_dnn.tooltip": "Falls back to Haar if the network model is unavailable.",
+    "settings.face_use_dnn.unavailable_tooltip": "DNN is unavailable in this OpenCV build — Haar cascade is used instead.",
     "settings.face_auto_orient": "Auto-rotate by face direction",
     "settings.face_enhance": "Adjust crop around faces",
     "settings.face_min_size": "Minimum face size (px):",

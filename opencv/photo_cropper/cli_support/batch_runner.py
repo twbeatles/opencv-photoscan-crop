@@ -182,6 +182,15 @@ def process_batch(args: argparse.Namespace) -> int:
         f"skipped={progress.skipped}"
     )
 
+    # ISSUE-007: when job tracking is unavailable the run still succeeds,
+    # but say so explicitly instead of leaving a silent history gap.
+    if job_orchestrator is None or job_id is None:
+        print(
+            "NOTE: job tracking unavailable - this run was not recorded "
+            "in the library job history.",
+            file=sys.stderr,
+        )
+
     if bool(getattr(progress, "fatal_error", False)):
         fatal_message = str(getattr(progress, "fatal_message", "") or "")
         if fatal_message:

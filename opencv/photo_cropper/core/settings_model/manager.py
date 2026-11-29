@@ -135,8 +135,13 @@ class SettingsManager:
             if config_dir:
                 os.makedirs(config_dir, exist_ok=True)
 
-            with open(self.config_file, "w", encoding="utf-8") as handle:
+            # Atomic write (ISSUE-003): a crash mid-write must never leave
+            # a truncated settings file behind. Same tmp+replace pattern
+            # as ProcessedIndexStore.
+            tmp_path = f"{self.config_file}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as handle:
                 json.dump(settings.to_dict(), handle, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, self.config_file)
 
             self._settings = settings
             logger.info("Settings saved to %s", self.config_file)

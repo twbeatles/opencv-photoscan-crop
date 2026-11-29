@@ -376,6 +376,9 @@ class MultiPhotoSettings:
     # Re-run single-photo detector on each ROI for tighter boundaries.
     refine_with_single: bool = True
     refine_padding_ratio: float = 0.08
+    # If multi-photo processing raises, fall back to single-photo mode
+    # instead of failing the file (ISSUE-008).
+    fallback_to_single: bool = True
 
     def __post_init__(self):
         """Validate and clamp multi-photo settings."""
@@ -469,6 +472,9 @@ class SmartEnhancementSettings:
     apply_to_batch: bool = True
     adjust_exposure: bool = True
     adjust_color_balance: bool = True
+    # Division-based illumination normalization for scans with uneven
+    # lighting or shadows. Off by default (changes rendering).
+    normalize_lighting: bool = False
     strength: int = 50
 
     def __post_init__(self):

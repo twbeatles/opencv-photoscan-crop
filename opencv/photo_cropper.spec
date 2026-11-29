@@ -365,7 +365,7 @@ Expected Output Size:
 
 Tips for further size reduction:
     1. Use Python 3.11+ (smaller stdlib)
-    2. Use opencv-python-headless instead of opencv-python
+    2. Use opencv-contrib-python-headless instead of opencv-contrib-python
     3. Consider using Nuitka instead of PyInstaller
 
 If a single-file EXE is absolutely required:

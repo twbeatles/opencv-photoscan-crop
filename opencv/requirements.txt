@@ -1,16 +1,28 @@
 # Photo Cropper - Requirements
 # Install with: pip install -r requirements.txt
-# Verified 2026-10-14 in project .venv (opencv/.venv) on Python 3.15:
-# opencv 4.14.0.94, numpy 2.5.4, Pillow 12.3.0, PySide6 6.12.0,
-# PySide6-Fluent-Widgets 1.11.3, pytest 9.1.1. CI matrix runs Python 3.11,
-# where pip resolves the same floors to 3.11-compatible builds.
-# Effective Python floor is 3.11: numpy 2.x / Pillow 12 / pytest 9 need >=3.10.
+# Verified 2026-11-29 on Windows ARM64 / Python 3.15, project .venv
+# (opencv/.venv) + PyPI metadata: opencv-contrib 5.1.0.95, numpy 2.5.5,
+# Pillow 13.0.0, PySide6 6.12.0, PySide6-Fluent-Widgets 1.11.3,
+# pytest 9.2.0. Full gate green: compileall, selftest SELFTEST OK,
+# pytest 142 passed, ruff clean, pyright 0 errors.
+# CI matrix runs Python 3.11, where pip resolves the same floors to
+# 3.11-compatible builds. Effective Python floor is 3.11: Pillow 13
+# dropped Python 3.10, numpy 2.x / pytest 9 need >=3.10.
 
 # Core dependencies
-# NOTE: opencv 5.x removed cv2.CascadeClassifier, which Haar face/eye
-# detection relies on (no offline replacement). Stay on 4.x until the
-# face backend is migrated (e.g. DNN/YuNet with bundled models).
-opencv-python>=4.14,<5
+# NOTE: install ONLY the contrib edition. opencv-python,
+# opencv-contrib-python, and the -headless variants share the same
+# `cv2` namespace and must never be installed alongside each other.
+# Contrib is required (not main): Haar CascadeClassifier/HOG moved to
+# the contrib xobjdetect module in OpenCV 5, and 4.x ships no
+# win-arm64 wheels at all, so opencv-python<5 is uninstallable on
+# Windows ARM64 without building from source. Runtime-probed on
+# 5.1.0.95: CascadeClassifier + bundled haarcascade XMLs, CLAHE,
+# inpaint, fastNlMeansDenoising(Colored), grabCut, and dnn
+# (blobFromImage/NMSBoxes/FaceDetectorYN) all present; only the legacy
+# Caffe importer (readNetFromCaffe) is gone. Face detection uses YuNet
+# (bundled ONNX, SHA-verified download) with Haar fallback.
+opencv-contrib-python>=5.1,<6
 numpy>=2.0
 Pillow>=12
 

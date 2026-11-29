@@ -261,11 +261,44 @@ class LibraryRepositoryJobMixin:
     def get_review_item(
         self: LibraryRepositoryProtocol, review_id: int
     ) -> Optional[dict[str, Any]]:
-        rows = self.list_review_items(limit=2000)
-        for row in rows:
-            if int(row.get("id", 0) or 0) == int(review_id):
-                return row
-        return None
+        with self.store.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    r.id,
+                    r.status,
+                    r.reason,
+                    r.notes,
+                    r.action_context_json,
+                    r.created_at,
+                    r.updated_at,
+                    r.asset_id,
+                    a.display_name,
+                    a.primary_source_path,
+                    r.source_id,
+                    r.variant_id,
+                    j.job_kind,
+                    j.id AS job_id
+                FROM review_items r
+                LEFT JOIN assets a ON a.id = r.asset_id
+                LEFT JOIN process_jobs j ON j.id = r.job_id
+                WHERE r.id = ?
+                """,
+                (int(review_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            payload = dict(row)
+            action_context = safe_json_loads(payload.get("action_context_json"), {})
+            payload["action_context"] = action_context
+            if not payload.get("primary_source_path"):
+                payload["primary_source_path"] = str(
+                    action_context.get("pending_source_path", "") or ""
+                )
+            payload["candidate_source_ids"] = list(
+                action_context.get("candidate_source_ids", []) or []
+            )
+            return payload
 
     def get_latest_variant_for_source(
         self: LibraryRepositoryProtocol, source_path: str

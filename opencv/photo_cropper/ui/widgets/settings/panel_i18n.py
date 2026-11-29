@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from ....core.face.model_store import is_yunet_available
 from ....i18n.catalog import t
 from .controls import populate_theme_choices
 from .i18n_bindings import apply_settings_i18n_bindings
@@ -84,6 +85,12 @@ def retranslate_panel(panel) -> None:
     self.face_detect_enable_check.setToolTip(t("settings.face_enable.tooltip"))
     if hasattr(self, "face_use_dnn_check"):
         self.face_use_dnn_check.setText(t("settings.face_use_dnn"))
+        if not is_yunet_available():
+            self.face_use_dnn_check.setToolTip(
+                t("settings.face_use_dnn.unavailable_tooltip")
+            )
+        else:
+            self.face_use_dnn_check.setToolTip(t("settings.face_use_dnn.tooltip"))
     self.face_auto_orient_check.setText(t("settings.face_auto_orient"))
     self.face_enhance_check.setText(t("settings.face_enhance"))
     self.smart_group.setTitle(t("settings.section.smart"))

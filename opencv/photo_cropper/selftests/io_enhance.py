@@ -411,3 +411,97 @@ def _test_max_image_size_limit_applied() -> None:
         result = processor.process_single(src, out_dir)
         assert result.status == ProcessStatus.SKIPPED, result.message
         assert "크기" in result.message or "제한" in result.message
+
+
+def _test_max_image_size_stat_failure_skips_file() -> None:
+    import os
+    import tempfile
+    from unittest.mock import patch
+
+    import cv2
+    import numpy as np
+
+    from ..core.batch import BatchProcessor, ProcessStatus
+    from ..core.settings_model import AppSettings
+
+    settings = AppSettings()
+    settings.performance.max_image_size_mb = 1
+
+    processor = BatchProcessor(settings)
+
+    with tempfile.TemporaryDirectory(prefix="photocropper_size_stat_") as td:
+        in_dir = os.path.join(td, "in")
+        out_dir = os.path.join(td, "out")
+        os.makedirs(in_dir, exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+
+        img = np.full((64, 64, 3), 200, dtype=np.uint8)
+        src = os.path.join(in_dir, "tiny.jpg")
+        ok, buf = cv2.imencode(".jpg", img)
+        assert ok
+        buf.tofile(src)
+
+        real_getsize = os.path.getsize
+
+        def _stat_unavailable(path):
+            if os.path.abspath(str(path)) == os.path.abspath(src):
+                raise OSError("stat unavailable")
+            return real_getsize(path)
+
+        with patch.object(os.path, "getsize", side_effect=_stat_unavailable):
+            result = processor.process_single(src, out_dir)
+        # ISSUE-004: stat failure must skip, never silently bypass the guard.
+        assert result.status == ProcessStatus.SKIPPED, result.message
+        assert "확인 실패" in result.message
+
+
+def _test_illumination_normalization_flattens_gradient() -> None:
+    import cv2
+    import numpy as np
+
+    from ..core.smart_enhancer import SmartEnhancer
+
+    h, w = 200, 300
+    # Horizontal illumination gradient 0.35x..1.0x over mid-gray content.
+    base = np.full((h, w, 3), 180, dtype=np.float32)
+    ramp = np.linspace(0.35, 1.0, w, dtype=np.float32).reshape(1, w, 1)
+    shaded = np.clip(base * ramp, 0, 255).astype(np.uint8)
+    # Dark content block that must survive normalization.
+    shaded[80:120, 130:170] = 40
+
+    enhancer = SmartEnhancer()
+    result = enhancer.normalize_illumination(shaded)
+    assert result.shape == shaded.shape
+    assert result.dtype == np.uint8
+
+    def _column_brightness(img):
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        return np.mean(gray, axis=0)
+
+    before = _column_brightness(shaded)
+    after = _column_brightness(result)
+    assert float(np.std(after)) < float(np.std(before)) * 0.7
+
+    # Content preserved: the dark block stays clearly darker than its row.
+    gray = cv2.cvtColor(result, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    block = float(np.mean(gray[80:120, 130:170]))
+    surroundings = float(np.mean(gray[80:120, 0:60]))
+    assert block < surroundings - 20
+
+    # Opt-in runtime flag actually routes through the new step.
+    flagged = enhancer.apply_runtime_adjustments(
+        shaded,
+        adjust_exposure=False,
+        adjust_color_balance=False,
+        normalize_lighting=True,
+        strength=50,
+    )
+    assert flagged.shape == shaded.shape
+    plain = enhancer.apply_runtime_adjustments(
+        shaded,
+        adjust_exposure=False,
+        adjust_color_balance=False,
+        normalize_lighting=False,
+        strength=50,
+    )
+    assert not np.array_equal(flagged, plain)

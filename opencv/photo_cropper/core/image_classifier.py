@@ -66,17 +66,10 @@ class ImageClassifier:
     GRAYSCALE_SATURATION_THRESHOLD = 15  # Low saturation = B&W
     LINE_DENSITY_THRESHOLD = 0.1  # For document detection
 
-    def __init__(self, use_dnn: bool = False):
-        """
-        Initialize classifier.
-
-        Args:
-            use_dnn: Whether to use DNN for face detection (more accurate but slower)
-        """
-        self.use_dnn = use_dnn
+    def __init__(self):
+        """Initialize classifier (Haar cascades bundled with OpenCV)."""
         self._face_cascade = None
         self._eye_cascade = None
-        self._dnn_net = None
         self._custom_model_notice_logged = False
 
         self._load_classifiers()

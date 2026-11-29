@@ -205,6 +205,9 @@ TOOLTIP_BINDINGS = {
         "활성화 시 더 정확한 얼굴 감지를 시도합니다. "
         "네트워크 실패 시 기본(Haar) 방식으로 자동 전환됩니다."
     ): "settings.face_use_dnn.tooltip",
+    (
+        "이 OpenCV 빌드에서는 DNN을 사용할 수 없어 기본(Haar) 방식으로 동작합니다."
+    ): "settings.face_use_dnn.unavailable_tooltip",
     "이미지 특성에 맞는 자동 보정 적용": "settings.smart_enable.tooltip",
     "배치 처리 완료 시 시스템 알림 표시": "settings.notification_enable.tooltip",
 }

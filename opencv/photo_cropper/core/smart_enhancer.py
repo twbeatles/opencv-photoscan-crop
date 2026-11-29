@@ -202,12 +202,59 @@ class SmartEnhancer:
         """
         return self._apply_settings(image, settings, EnhancementPreset.AUTO)
 
+    def normalize_illumination(self, image: np.ndarray) -> np.ndarray:
+        """Normalize uneven lighting via background division.
+
+        Estimates the illumination field with a large median blur of the
+        L channel (the classic dilated-background scan technique, done
+        here without dilation for speed) and divides it out. Shadows and
+        scanner gradients flatten; local content contrast is preserved.
+        Returns the original image on any failure.
+        """
+        if image is None or image.size == 0:
+            return image
+        try:
+            working = image
+            if working.ndim == 2:
+                working = cv2.cvtColor(working, cv2.COLOR_GRAY2BGR)
+            elif working.ndim == 3 and working.shape[2] == 1:
+                working = cv2.cvtColor(working, cv2.COLOR_GRAY2BGR)
+
+            lab = cv2.cvtColor(working, cv2.COLOR_BGR2LAB)
+            lum = lab[:, :, 0].astype(np.float32)
+            h, w = lum.shape[:2]
+            if min(h, w) < 5:
+                return image
+
+            short_side = min(h, w)
+            cap = short_side if short_side % 2 == 1 else short_side - 1
+            kernel = int(max(3, min(max(h, w) // 8, 61, cap)))
+            if kernel % 2 == 0:
+                kernel -= 1
+            if kernel < 3:
+                return image
+            background = cv2.medianBlur(lum.astype(np.uint8), kernel).astype(
+                np.float32
+            )
+
+            mean_bg = float(np.mean(background))
+            if mean_bg < 1e-6:
+                return image
+            gain = np.clip(mean_bg / (background + 1.0), 0.5, 2.0)
+            corrected = np.clip(lum * gain, 0, 255).astype(np.uint8)
+            lab[:, :, 0] = corrected
+            return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+        except Exception as e:
+            logger.warning(f"Illumination normalization failed: {e}")
+            return image
+
     def apply_runtime_adjustments(
         self,
         image: np.ndarray,
         *,
         adjust_exposure: bool = True,
         adjust_color_balance: bool = True,
+        normalize_lighting: bool = False,
         strength: int = 50,
     ) -> np.ndarray:
         """
@@ -230,6 +277,9 @@ class SmartEnhancer:
                 result = cv2.cvtColor(result, cv2.COLOR_GRAY2BGR)
             elif result.ndim == 3 and result.shape[2] == 1:
                 result = cv2.cvtColor(result, cv2.COLOR_GRAY2BGR)
+
+            if normalize_lighting:
+                result = self.normalize_illumination(result)
 
             if adjust_exposure:
                 # Nudge luminance toward a mid target using a bounded delta.

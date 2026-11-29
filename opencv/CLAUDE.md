@@ -11,9 +11,9 @@
 ## 의존성 요약
 
 ```txt
-opencv-python>=4.14,<5
+opencv-contrib-python>=5.1,<6  # contrib 필수: Haar가 contrib에 있음 + 4.x는 win-arm64 휠 없음
 numpy>=2.0
-Pillow>=12
+Pillow>=12  # 13.x 호환 확인됨 (fromarray mode 인자 등 정상 동작)
 PySide6==6.12.0
 winotify>=1.1.0  # Windows 알림(선택)
 ```

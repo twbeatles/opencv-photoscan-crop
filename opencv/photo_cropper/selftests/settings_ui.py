@@ -355,6 +355,35 @@ def _test_settings_panel_algorithm_tuning_roundtrip() -> None:
         app.quit()
 
 
+def _test_settings_save_is_atomic_on_replace_failure() -> None:
+    import json
+    import os
+    import tempfile
+    from unittest.mock import patch
+
+    from ..core.settings_model import AppSettings
+    from ..core.settings_model.manager import SettingsManager
+
+    with tempfile.TemporaryDirectory(prefix="photocropper_settings_atomic_") as td:
+        config_path = os.path.join(td, "settings.json")
+        manager = SettingsManager(config_file=config_path)
+
+        assert manager.save(AppSettings()) is True
+        assert not os.path.exists(config_path + ".tmp")
+        with open(config_path, "rb") as handle:
+            before = handle.read()
+        assert json.loads(before.decode("utf-8"))
+
+        with patch("os.replace", side_effect=OSError("disk full")):
+            assert manager.save(AppSettings()) is False
+
+        with open(config_path, "rb") as handle:
+            after = handle.read()
+        assert before == after
+        # The interrupted save must still load as valid settings.
+        assert manager.load() is not None
+
+
 __all__ = [
     "_test_classification_settings_custom_alias_normalizes_to_advanced",
     "_test_settings_forward_compat",
@@ -367,4 +396,5 @@ __all__ = [
     "_test_i18n_catalog_placeholder_consistency",
     "_test_settings_i18n_literal_binding_coverage",
     "_test_settings_panel_algorithm_tuning_roundtrip",
+    "_test_settings_save_is_atomic_on_replace_failure",
 ]

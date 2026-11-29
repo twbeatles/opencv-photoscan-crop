@@ -237,6 +237,15 @@ python -m photo_cropper.cli -i ./scans -o ./out --preset "고화질 인물 스�
 python -m photo_cropper.cli -i ./scans -o ./out --config ./my_settings.json --jobs 4
 ```
 
+### 9. 종료 코드 (Exit Codes)
+
+| 코드 | 의미 |
+|------|------|
+| `0` | 성공 (부분 성공 포함, `--strict-partial` 미사용 시) |
+| `1` | 실패 (치명적 오류 또는 실패 파일 존재) |
+| `2` | 설정/경로 오류 (시작 전 차단) |
+| `130` | 사용자 취소 (Ctrl+C). 취소 시점에 실패 파일이 있어도 `130`이 우선합니다 |
+
 ---
 
 ## 🔬 감지 엔진 알고리즘 & 튜닝 팁

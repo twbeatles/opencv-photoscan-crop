@@ -27,7 +27,7 @@ class AutoProcessor(QObject):
     processing_completed_detailed = Signal(str, bool, str, str, int)
     queue_updated = Signal(int)
     queue_metrics_updated = Signal(int, int)
-    worker_result_ready = Signal(str, bool, str, str, int)
+    worker_result_ready = Signal(str, bool, str, str, int, int)
 
     def __init__(
         self,
@@ -39,6 +39,7 @@ class AutoProcessor(QObject):
         excluded_roots: Optional[Sequence[str]] = None,
         process_callback: Optional[Callable[[str, str], Any]] = None,
         parent: Optional[QObject] = None,
+        rescan_interval_s: Optional[float] = None,
     ):
         super().__init__(parent)
 
@@ -74,7 +75,19 @@ class AutoProcessor(QObject):
         self._process_timer.timeout.connect(self._process_next)
         self._executor: Optional[ThreadPoolExecutor] = None
         self._active_future: Optional[Future] = None
+        # Session generation: incremented on every stop()/start() so a
+        # worker submitted in a previous session can never be mistaken
+        # for a current-session result (ISSUE-001).
+        self._generation = 0
         self.worker_result_ready.connect(self._handle_worker_result)
+        # Periodic reconciliation for file-system events that Qt never
+        # delivered (ISSUE-002). Disabled when interval <= 0.
+        self._rescan_interval_s = max(
+            0.0, float(rescan_interval_s if rescan_interval_s is not None else 60.0)
+        )
+        self._rescan_timer = QTimer(self)
+        self._rescan_timer.setSingleShot(False)
+        self._rescan_timer.timeout.connect(self._rescan_if_idle)
 
     def _ensure_executor(self) -> None:
         if self._executor is None:
@@ -129,15 +142,20 @@ class AutoProcessor(QObject):
         self._wait_samples_ms.clear()
         self._is_processing = False
         self._active_future = None
+        self._generation += 1
         self._ensure_executor()
         self._emit_queue_metrics()
+        if self._rescan_interval_s > 0:
+            self._rescan_timer.start(int(self._rescan_interval_s * 1000))
 
         return self._watcher.start(self._watch_path)
 
     def stop(self) -> None:
         self._halted = True
+        self._generation += 1
         self._watcher.stop()
         self._process_timer.stop()
+        self._rescan_timer.stop()
         self._queue.clear()
         self._queued_files.clear()
         self._enqueue_times.clear()
@@ -333,10 +351,12 @@ class AutoProcessor(QObject):
                 "process_exception",
                 "Process callback/output path is not set",
                 wait_ms,
+                self._generation,
             )
             return
 
         try:
+            submit_generation = self._generation
             future = self._executor.submit(
                 self._run_process_callback,
                 filepath,
@@ -344,10 +364,14 @@ class AutoProcessor(QObject):
             )
             self._active_future = future
             future.add_done_callback(
-                lambda done, path=filepath, waited=wait_ms: self._emit_worker_result(
+                lambda done,
+                path=filepath,
+                waited=wait_ms,
+                gen=submit_generation: self._emit_worker_result(
                     path,
                     waited,
                     done,
+                    gen,
                 )
             )
         except Exception as exc:
@@ -358,6 +382,7 @@ class AutoProcessor(QObject):
                 "process_exception",
                 str(exc),
                 wait_ms,
+                self._generation,
             )
 
     def _check_file_ready(self, filepath: str) -> Tuple[bool, bool, str]:
@@ -444,7 +469,9 @@ class AutoProcessor(QObject):
                 message=str(exc),
             )
 
-    def _emit_worker_result(self, filepath: str, wait_ms: int, future: Future) -> None:
+    def _emit_worker_result(
+        self, filepath: str, wait_ms: int, future: Future, generation: int
+    ) -> None:
         if future.cancelled():
             result = WatchProcessResult(
                 success=False,
@@ -468,6 +495,7 @@ class AutoProcessor(QObject):
             str(result.status or ("success" if result.success else "failed")),
             str(result.message or ""),
             wait_ms,
+            generation,
         )
 
     def _handle_worker_result(
@@ -477,7 +505,23 @@ class AutoProcessor(QObject):
         status: str,
         message: str,
         wait_ms: int,
+        generation: int,
     ) -> None:
+        if generation != self._generation:
+            # Stale result from a previous watch session (stop/start while
+            # the worker was still running). Drop it so it can neither
+            # emit completion signals nor clear a newer active future.
+            logger.debug(
+                "Dropping stale watch result from previous session: %s", filepath
+            )
+            self._file_states.pop(filepath, None)
+            self._enqueue_times.pop(filepath, None)
+            self._is_processing = False
+            if self._queue and not self._halted:
+                self._process_timer.start(100)
+            self._emit_queue_metrics()
+            return
+
         self._active_future = None
 
         if self._halted:
@@ -508,6 +552,15 @@ class AutoProcessor(QObject):
             self._is_processing = False
 
         self._emit_queue_metrics()
+
+    def _rescan_if_idle(self) -> None:
+        """Reconcile missed file-system events (ISSUE-002)."""
+        if self._halted or not self._watch_path:
+            return
+        try:
+            self._watcher.rescan_known_directories()
+        except Exception as exc:
+            logger.debug("Watch rescan failed: %s", exc)
 
 
 __all__ = ["AutoProcessor"]

@@ -1,346 +1,369 @@
 # Project Audit
 
-## Remediation Status (2026-06-29)
-
-감사 권고사항 대부분이 적용되었습니다. 요약:
-
-| 항목 | 상태 |
-|------|------|
-| `;opencv/` → `opencv/` 리네이밍 | **완료** |
-| `scripts/verify.ps1` / `verify.sh` | **완료** |
-| selftest 러너 개선 (이름 출력/필터/traceback) | **완료** |
-| winotify pyright 호환 | **완료** (`importlib`) |
-| Git + GitHub Actions `.github/workflows/verify.yml` | **완료** |
-| 싱글톤 reset + `PHOTOCROPPER_LIBRARY_DB` / `PHOTOCROPPER_OFFLINE` | **완료** |
-| pytest + `tests/` | **완료** (단위 + selftest registry) |
-| `CONTRIBUTING.md` | **완료** |
-| 문서 동기화 (README/GEMINI/CLAUDE/spec) | **완료** |
-| 벤치마크 synthetic CI 게이트 | **부분 완료** (`scripts/run_benchmark_if_present.*` + workflow; 실데이터 없으면 skip) |
-| DetectionPipeline / 장면 프리셋 / 간단 모드 | **완료** (2026-07 accuracy/UX refactor) |
-| `getsize` 실패 시 silent pass 보강 | **미구현** (추정 항목) |
-
-검증: `powershell -NoProfile -File scripts/verify.ps1` → **VERIFY OK**
-
----
+> 감사일: 2026-11-29 | 방식: One-Shot 기능 감사 | 코드 수정 없음 (리포트만 작성)
+> 이전 감사(`2026-06-29` 버전, `;opencv/` 시대)의 조치 상태는 §10에 요약.
 
 ## 1. Executive Summary
 
-Photo Cropper v9.0은 PySide6 GUI·CLI·Watch Mode·SQLite 기반 관리 셸을 갖춘 성숙한 이미지 처리 애플리케이션입니다. `selftests/`에 100개 이상의 통합 자가검증이 있고, 이번 감사 환경에서 `python -m photo_cropper.selftest`는 **SELFTEST OK**, `compileall`은 통과했습니다.
+Photo Cropper v9.0은 PySide6 GUI · CLI · Watch Mode · ThreadPoolExecutor 배치 · SQLite 라이브러리 카탈로그를 갖춘 OpenCV 사진 스캔 크롭 데스크톱 앱이다. 이번 감사 환경(Windows 11 ARM64, Python 3.15, `opencv-contrib-python 5.1.0.95`)에서 전체 게이트가 통과했다: `compileall` OK, `selftest` SELFTEST OK, `pytest tests` **131 passed**, `ruff check` clean, `pyright` **0 errors**.
 
-그러나 **Superpowers(엄격 TDD·계획 기반 개발·에이전트 자동화·환경 격리)** 관점에서는 다음이 전체 위험도를 **Medium–High**로 끌어올립니다.
+전체 위험도는 **Medium**이다. 데이터 파괴·보안·핵심 크롭 경로에는 Confirmed Critical/High이 없다. 위험은 Watch Mode의 실행 취소·재시작 경합과 파일 감시 이벤트 유실(둘 다 조건부·중간 영향), 그리고 설정 저장의 비원자성 등 복구 가능한 상태 문제에 집중된다. DB(SQLite/WAL/트랜잭션), 처리 인덱스(원자적 저장), 경로 검증(CLI 선행 차단 + 단위 테스트)은 견고하게 설계되어 있어 반증 과정에서 탈락했다.
 
-| 영역 | 평가 |
-|------|------|
-| 기능 안정성 | **양호** — 배치/Watch/CLI 정합성, preflight, fatal_error, path guard 등이 코드·테스트·문서에 정렬됨 |
-| TDD/테스트 자동화 | **취약** — pytest/unittest 미사용, 단일 직렬 selftest 러너, 실패 시 테스트명 미출력 |
-| 환경 격리 | **취약** — Git 미초기화, `;opencv/` 비표준 경로, 전역 싱글톤 다수, 사용자 APPDATA/SQLite 쓰기 |
-| CI/검증 파이프라인 | **없음** — `.github/workflows` 부재, 통합 verify 스크립트 부재 |
-| 문서 정합성 | **부분 불일치** — pyright 0 errors 주장 vs 실제 winotify 미설치 시 1 error |
+가장 중요한 문제 3개:
 
-**핵심 결론:** 런타임 기능은 광범위한 selftest로 상당히 견고하지만, 에이전트가 Red-Green-Refactor 루프를 **독립·병렬·격리** 환경에서 반복하기에는 구조적 장벽이 큽니다. 즉시 수정이 필요한 것은 기능 결함보다 **자동화 인프라·테스트 하네스·경로/의존성 표준화**입니다.
+1. **Watch 중지→재시작 시 stale worker 경합** (Likely / Medium) — `stop()`이 실행 중인 워커를 멈추지 못하고, 재시작 후 뒤늦은 완료 신호가 새 세션에 귀속된다.
+2. **QFileSystemWatcher 이벤트 유실에 대한 복구 수단 없음** (Likely / Medium) — 감사 중 실제 `FindNextChangeNotification failed` 경고를 관측. 유실된 파일은 다음 FS 이벤트까지 조용히 미처리된다.
+3. **설정 저장 비원자성** (Confirmed / Low) — `SettingsManager.save`가 직접 덮어쓰기라 크래시 시 설정이 기본값으로 리셋된다(데이터 손실은 아님).
 
----
+데이터 손상/유실 가능성: **없음(확인됨)** — 출력물은 덮어쓰기 전 검증되고, 실패 시 원본을 건드리지 않으며, 인덱스·DB 쓰기는 원자적이다. 가장 먼저 수정할 영역은 **Watch Mode의 생명주기(세대 구분 + 주기적 재스캔)** 이다.
 
 ## 2. Project Understanding
 
-### 2.1 프로젝트 목적
+### 목적
 
-스캔/배경 위 사진을 OpenCV 기반 다단계 알고리즘으로 감지·크롭하고, 얼굴 보정 → 스마트 보정 → 리사이즈 → 분류 라우팅 → 워터마크 후처리를 적용하는 데스크톱 앱입니다. v9.0부터 라이브러리·작업 이력·레시피·중복 검출 등 **관리 셸**이 확장되었습니다.
+스캔/배경 위 사진을 OpenCV 다단계 알고리즘으로 감지·크롭하고, 얼굴 보정 → 스마트 보정 → 리사이즈 → 분류 라우팅 → 워터마크 후처리를 적용하는 데스크톱 앱. v9.0부터 SQLite 기반 라이브러리·작업 이력·레시피·중복 검출 관리 셸이 포함된다.
 
-### 2.2 아키텍처 (README.md, `;opencv/CLAUDE.md`, CodeGraph 분석)
+### 주요 entrypoint
+
+| 진입점 | 경로 |
+|---|---|
+| GUI | `opencv/run.py` → `photo_cropper.main.main()` → `MainWindow` |
+| CLI | `opencv/photo_cropper/cli.py` → `cli_support/runtime.py` → `cli_support/batch_runner.py::process_batch` |
+| Selftest | `opencv/photo_cropper/selftest.py` → `selftests/runner.py::TESTS` |
+| PyInstaller | `opencv/photo_cropper.spec`, `photo_cropper_onefile.spec` |
+
+### 핵심 모듈 (CodeGraph 호출 관계 기반)
 
 ```text
-저장소 루트/
-└── ;opencv/                    ← 실제 앱 루트 (비표준 디렉터리명)
-    ├── run.py                 → photo_cropper.main.main() (GUI)
-    ├── photo_cropper/
-    │   ├── cli.py             → cli_support.runtime (CLI 파사드)
-    │   ├── cli_support/runtime.py
-    │   ├── selftest.py        → selftests/runner.py
-    │   ├── core/
-    │   │   ├── batch/         BatchProcessor (facade + runner/single/post mixins)
-    │   │   ├── image/         ImageProcessor (감지·크롭)
-    │   │   ├── watch_mode/    WatchModeCoordinator → AutoProcessor
-    │   │   ├── jobs/          JobOrchestrator
-    │   │   ├── library/       LibraryRepository + SQLite
-    │   │   ├── recipes/       RecipeManager
-    │   │   └── settings_model/
-    │   └── ui/main/           MainWindow composition root (actions/builders/services)
+GUI:     run.py → main.py → MainWindow → ui/main/actions/* → BatchProcessor / WatchModeCoordinator
+CLI:     batch_runner.process_batch → build_settings_from_args → validate_settings
+         → BatchProcessor.start_async → (선택) JobOrchestrator
+Watch:   WatchModeCoordinator.start → AutoProcessor(QTimer+ThreadPoolExecutor, max_workers=1)
+         → process_single(clear_stop_event=False)
+관리셸:   JobOrchestrator.finalize_job → LibraryRepository (asset/variant/review/job 기록)
 ```
 
-**CodeGraph 호출 관계 요약:**
+- `ImageProcessor`(`core/image/`): 파사드 + `DetectionPipeline`(Canny~LSD 8단계, NMS, GrabCut).
+- `BatchProcessor`(`core/batch/`): facade + runner/single/post mixins. `BatchProgress.partial_success`로 full/partial 분리 집계.
+- `ProcessedIndexStore`(`core/processed_index.py`): 출력 루트별 `status=success|partial` 인덱스(`.photocropper/processed_index.json`).
+- `LibrarySqliteStore`(`core/library/sqlite_store.py`): WAL + busy_timeout 30s + 프로세스 내 RLock.
+- `FaceDetector`(`core/face/detector.py`): Haar 기본 + Caffe DNN(옵트인). OpenCV 5에서 Caffe 판독기 제거 → Haar 폴백(가드됨).
 
-- **GUI:** `run.py` → `main.py` → `MainWindow` → `ui/main/actions/*` → `BatchProcessor` / `WatchModeCoordinator`
-- **CLI:** `cli_support/runtime.py::process_batch` → `build_settings_from_args` → `validate_settings` → `BatchProcessor.start_async` → (선택) `JobOrchestrator`
-- **Watch:** `WatchModeCoordinator.start` → `AutoProcessor` background worker → `BatchProcessor.process_single(clear_stop_event=False)`
-- **관리:** `JobOrchestrator.finalize_job` → `LibraryRepository` (asset/variant/review/job 기록)
+### 핵심 실행 흐름
 
-### 2.3 주요 데이터 흐름
+```text
+Entry → Handler → Core Logic → DB/File/API → Result
 
-1. **설정:** `AppSettings` dataclass → `SettingsManager` persistence (`%APPDATA%/PhotoCropper/settings.json` 또는 `~/.photo_cropper/`)
-2. **배치:** 입력 스캔 → preflight(`BatchRuntimeFlow`) → `start_async` → `_process_single_file` → 후처리 파이프라인 → 출력 + `.photocropper/processed_index.json`
-3. **skip_processed:** 인덱스 v2 (`status=success|partial`) 우선, signature에 분류 폴더·백업 옵션 포함
-4. **작업 이력:** CLI/GUI 배치 완료 시 `JobOrchestrator.finalize_job`이 SQLite 카탈로그·리뷰 큐 갱신
-5. **라이브러리 DB:** 기본 경로 `get_library_db_path()` → `%LOCALAPPDATA%/PhotoCropper/library/library.db`
-
-### 2.4 검증 현황 (이번 감사 실행)
-
-| 명령 | 결과 |
-|------|------|
-| `cd ";opencv" && python -m photo_cropper.selftest` | **SELFTEST OK** |
-| `cd ";opencv" && python -m compileall -q photo_cropper` | **COMPILEALL OK** |
-| `cd ";opencv" && pyright --project pyrightconfig.json` | **1 error** (`winotify` import) |
-
----
-
-## 3. High-Risk Issues
-
-### 3.1 비표준 앱 디렉터리명 `;opencv/`가 셸·에이전트 자동화를 방해
-
-* **위치:** 저장소 루트 구조, `README.md` L7·L151–157, 모든 `cd ";opencv"` 예시
-* **문제:** 디렉터리명 선두 `;`가 PowerShell에서 문 구분자로 해석될 수 있어 경로 인용·`&&` 체이닝이 실패합니다. 이번 감사에서 `cd "...;opencv" && python ...`는 PowerShell 파서 오류로 실패했고, `Set-Location` + `;` 구분만 동작했습니다.
-* **영향:** 에이전트/CI가 README 명령을 그대로 실행하면 빌드·테스트가 즉시 실패합니다. Git worktree·상대경로 스크립트도 오류 가능성이 높습니다.
-* **근거:** README가 `;opencv/`를 전제로 한 명령 제공. 실제 감사 셸에서 `&&` 실패 확인.
-* **권장 수정 방향:** 앱 루트를 `opencv/` 또는 `app/` 등 표준 이름으로 변경하고, README/CLAUDE/pyright `include` 경로 동기화. 단기적으로는 루트에 `verify.ps1`/`verify.sh`로 OS별 진입점 고정.
-* **우선순위:** **Critical** (자동화 차단)
-
----
-
-### 3.2 Git 미초기화로 Superpowers 환경 격리(worktree) 불가
-
-* **위치:** 저장소 루트 (워크스페이스 메타데이터: git repo 아님)
-* **문제:** `obra/superpowers`의 git worktree 기반 병렬 에이전트 실행·브랜치 격리가 불가능합니다.
-* **영향:** 다중 에이전트가 동일 워킹 디렉터리를 공유하며 설정 DB·SQLite·processed index·singleton 상태가 오염될 수 있습니다.
-* **근거:** 사용자 환경 정보 및 `.git` 부재.
-* **권장 수정 방향:** `git init` + `.gitignore` 정리 후 원격 연결. 에이전트 작업은 worktree별 독립 `TEMP`/DB 경로 사용.
-* **우선순위:** **High**
-
----
-
-### 3.3 CI/CD 및 표준 테스트 러너 부재
-
-* **위치:** `.github/workflows` 없음, `photo_cropper/selftests/runner.py` L238–247
-* **문제:** pytest/unittest 기반 표준 테스트가 없고, 100+ 검증이 단일 `TESTS` 리스트 직렬 실행에 의존합니다. 실패 시 `SELFTEST FAILED: {e}`만 출력하고 **실패한 테스트 함수명을 기록하지 않습니다.**
-* **영향:** 에이전트가 Red-Green-Refactor에서 (1) 단일 테스트 격리 실행, (2) 실패 지점 빠른 특정, (3) CI 게이트 자동화를 할 수 없습니다.
-* **근거:**
-
-```238:247:;opencv/photo_cropper/selftests/runner.py
-def main() -> int:
-    try:
-        for test in TESTS:
-            test()
-    except Exception as e:
-        print(f"SELFTEST FAILED: {e}")
-        return 1
-
-    print("SELFTEST OK")
-    return 0
+GUI/CLI 입력 → validate_settings + _validate_io_paths (CLI 선행 차단)
+→ BatchProcessor.start_async → _process_single_file (stop 확인 → 크기 필터
+→ skip_processed 조회 → backup → multi/single 처리 → save_image)
+→ record_processed_outputs (인덱스 원자 저장) + JobOrchestrator.finalize_job (SQLite)
+→ FileResult(success/partial/failed/cancelled) → exit code 매핑 (0/1/2/130)
 ```
 
-* **권장 수정 방향:** `pytest` 래퍼 도입(`_test_*` → `test_*` 또는 parametrized), GitHub Actions에서 `selftest`+`pyright`+`compileall` 실행. 러너에 `print(test.__name__)` 및 per-test try/except 추가(최소 개선).
-* **우선순위:** **High**
+### 데이터 저장 방식
+
+- 설정: `%APPDATA%/PhotoCropper/settings.json` (Windows) — 직접 덮어쓰기(비원자).
+- 처리 인덱스: 출력 루트별 `.photocropper/processed_index.json` — tmp+`os.replace` 원자 저장, 손상 시 unusable 전환(크래시 없음).
+- 라이브러리 DB: `%LOCALAPPDATA%/PhotoCropper/library/library.db` (env `PHOTOCROPPER_LIBRARY_DB`로 오버라이드) — WAL, 블록 단위 커밋.
+- DNN 모델 캐시: 사용자 캐시 dir + SHA-256 검증. `PHOTOCROPPER_OFFLINE=1`이면 다운로드 차단.
+
+### 외부 의존성 (감사 시점 최신 확인)
+
+`opencv-contrib-python>=5.1,<6` (5.1.0.95 실측: Haar XML 17종·CLAHE·inpaint·GrabCut·dnn 정상, Caffe 판독기만 제거), `numpy>=2.0`, `Pillow>=12`(13.0.0 호환 확인), `PySide6==6.12.0`, `PySide6-Fluent-Widgets==1.11.3`, `darkdetect`, `winotify`(Windows 전용), dev: `pytest/pyright/pytest-qt/pytest-timeout/ruff`. 4.x는 `win-arm64` 휠이 없어 이 기기에서 설치 불가 → contrib 5.x 전환은 필수였다(전회 의존성 감사에서 반영, 미커밋 상태).
+
+## 3. Audit Coverage & Limitations
+
+### 실제 확인한 주요 모듈
+
+`batch/_single_file.py`(전체), `batch/batch_runner.py`(종료·job 추적), `file_watch/auto_processor.py`(전체), `file_watch/folder_watcher.py`(전체), `core/processed_index.py`(전체), `core/library/_repository_jobs.py`(전체), `core/library/sqlite_store.py`(초기화·연결), `settings_model/manager.py`(저장 경로), `settings_model/validation.py`, `face/detector.py`(DNN 가드), `utils/path_validation.py` + `tests/test_path_validation.py`.
+
+### CodeGraph로 분석한 호출 관계
+
+entrypoint 5종(blast radius 포함), batch flow(`process_single → _process_single_file → record_processed_outputs`, caller 7곳), watch flow(`AutoProcessor`·`FolderWatcher`, 64 심볼), library/JOB flow(`finalize_job` caller 4곳, `LibraryRepository` caller 23곳), 설정·인덱스 저장(77 심볼). CodeGraph 인덱스는 `.codegraph/codegraph.db`(15MB)가 존재하고 `codegraph explore` CLI가 정상 동작함을 확인 후 사용했다.
+
+### 실행한 테스트 (모두 현재 트리, 모두 통과)
+
+`compileall` OK, `photo_cropper.selftest` SELFTEST OK, `pytest tests` **131 passed**, `ruff check` clean, `pyright --project pyrightconfig.json` **0 errors**. 실행 환경은 저장소 밖 임시 venv(`opencv-contrib 5.1.0.95` + 신 requirements 전체).
+
+### 확인하지 못한 것
+
+macOS/Linux 실기, 네트워크 드라이브·FAT/SMB 등 특수 FS에서의 Watch 장기 동작, 전원 차단·프로세스 kill 시점의 크래시 복구 실측, PyInstaller 동결 빌드, 실제 스캔 하드웨어 연동.
+
+### 분석상의 한계
+
+정적 분석 + 단발 실행이므로 타이밍 경합은 코드 경로 확정 + 조건 현실성으로 판단하고 런타임 재현까지는 하지 않았다(판정은 Confirmed/Likely로 구분). CodeGraph의 "no covering tests" 경고는 pytest 네이밍 미인식(homonym selftest 존재)이라 무시했다.
+
+## 4. High-Risk Issues
+
+### [ISSUE-001] Watch 중지→재시작 시 stale worker 결과가 새 세션에 귀속
+
+- **위치:** `opencv/photo_cropper/core/file_watch/auto_processor.py` — `stop()`(L137–156), `start()`(L86–135), `_handle_worker_result()`(L473–510)
+- **우선순위:** Medium
+- **신뢰도:** Likely (경로는 확정, 발동은 타이밍 조건)
+- **문제:** `stop()`은 `_active_future.cancel()`을 호출하지만 실행 중인 워커(`process_single` 콜백)는 중단되지 않는다(`Future.cancel()`은 실행 중 태스크에 무효). 이후 `start()`가 `_halted=False`, `_active_future=None`으로 초기화하면, 뒤늦게 끝난 구 워커의 `worker_result_ready` 신호가 `_handle_worker_result`에서 현 세션 결과로 처리된다. 즉 (a) 중지 후에도 출력 파일이 기록될 수 있고, (b) 재시작 직후 관련 없는 파일의 `processing_completed` 신호·지표가 새 세션에 오염된다. 세대(epoch) 구분자가 없다(파일 전체에 generation 카운터 없음 — 직접 확인).
+- **발생 조건:** 처리 시간이 긴 파일(고해상도 스캔) 처리 중 Watch 중지 후 즉시 재시작. Watch UI 토글로 현실적.
+- **영향:** 잘못된 완료 신호·대기열 지표 왜곡, 사용자 의도와 다른 출력 파일 생성. DB 손상·원본 훼손은 없음.
+- **근거:** `stop()` L147–149 (`cancel()` 후 `None` 대입, 실행 중 스레드는 생존), `start()` L110–131 (큐·플래그만 초기화), `_handle_worker_result` L473 이후 (발신자 검증 없이 `_halted`만 확인).
+- **반증 확인:** `_halted` 체크는 중지 상태 유지 시에만 유효하고 재시작 후에는 무력하다. `max_workers=1` + `_active_future` 단일 추적은 동시 실행은 막지만 세대 구분은 못 한다. `process_single(clear_stop_event=False)` 경로의 `_is_stop_requested()`는 진입 시점 1회만 확인(`_single_file.py` L36)이라 실행 중 취소가 전파되지 않는다.
+- **호출/영향 범위:** `AutoProcessor` ← `WatchModeCoordinator` ← Watch UI 액션. 영향은 Watch 세션의 신호·지표·출력에 한정, 배치/CLI 경로와 무관.
+- **권장 수정 방향:** 세대 카운터 도입(`stop()`/`start()`마다 증가, `_emit_worker_result`·`_handle_worker_result`에서 세대 일치 검증 후 폐기). 또는 워커에 협조적 취소 토큰 전달.
+- **필요한 회귀 테스트:** 느린 콜백(수면 2s) 처리 중 `stop()` → 즉시 `start()` → 구 결과 신호가 새 세션 지표에 반영되지 않음을 단언. 중지 후 출력 파일 미생성 단언.
+
+### [ISSUE-002] 파일 감시 이벤트 유실 시 복구 수단 없음
+
+- **위치:** `opencv/photo_cropper/core/file_watch/folder_watcher.py` (전체), `auto_processor.py` 큐잉 경로
+- **우선순위:** Medium
+- **신뢰도:** Likely (유실 메커니즘 확정 + 경고 실측)
+- **문제:** `QFileSystemWatcher` 신호가 유실되면(핸들 고갈, 네트워크 드라이브, 감시 경로 삭제 후 재생성 등) 해당 파일은 다음 FS 이벤트가 같은 디렉터리에 발생할 때까지 영원히 큐에 들어가지 않는다. 주기적 재스캔(reconciliation) 타이머가 없다. 감사 중 `pytest` 실행 로그에 실제 경고가 나타났다: `QFileSystemWatcher: FindNextChangeNotification failed ...` (Windows TEMP dir). 테스트는 통과했지만 운영 환경의 동일 경고는 곧 감시 공백이다.
+- **발생 조건:** 감시 핸들 한계·일시적 FS 오류·Qt 백엔드 경고 조건. NAS/이동식 미디어 감시에서 현실적.
+- **영향:** Watch Mode의 핵심 약속("폴더에 들어온 사진 자동 처리")이 조용히 깨진다. 오류 신호도 없어 사용자가 인지 못 한다.
+- **근거:** `_on_directory_changed`/`_on_file_changed` 외에 디렉터리를 다시 훑는 경로가 없음(파일 전체 확인). `_check_file_ready`의 재시도는 큐 진입 후 단계라 미진입 파일과 무관.
+- **반증 확인:** 재귀 하위디렉터리 신규 생성은 `_refresh_recursive_directories`로 보완됨(확인済). 그러나 이는 이벤트 수신 전제라 유실 자체는 못 막는다. `debounce`·`stable window`는 복사 중 파일 판별용이지 유실 복구용이 아니다.
+- **호출/영향 범위:** `FolderWatcher` ← `AutoProcessor` ← Watch UI/서비스. 배치·CLI 무관.
+- **권장 수정 방향:** `AutoProcessor`에 주기적 재스캔 타이머(예: 30–60s, `_scan_directory_images`와 known 집합 대조) 추가, 또는 `error_occurred`·Qt 경고를 카운트해 임계치 초과 시 자동 전체 재스캔.
+- **필요한 회귀 테스트:** 감시 신호를 인위적으로 차단한 뒤 파일 투입 → 재스캔 주기 내 처리됨을 단언. Qt 경고 발생 시 `error_occurred` 전파 단언.
+
+### [ISSUE-003] 설정 저장이 비원자적이라 크래시 시 설정 리셋
+
+- **위치:** `opencv/photo_cropper/core/settings_model/manager.py` — `save()`(L124–145)
+- **우선순위:** Low
+- **신뢰도:** Confirmed (코드 확정)
+- **문제:** `open(config_file, "w")` 직접 덮어쓰기라 기록 중 크래시/전원 차단 시 잘린 JSON이 남는다. 다음 `load()`는 파싱 실패 → 조용히 기본값으로 부팅된다(경고 로그만). 사용자는 커스텀 설정 전체를 잃는다.
+- **발생 조건:** 저장 찰나의 프로세스 kill·전원 차단. 빈도는 낮으나 조건은 현실적.
+- **영향:** 설정 유실(복구 가능 — 다시 설정하면 됨). 사진·DB·출력물 무관.
+- **근거:** L138–139 직접 기록, tmp+replace 없음. 대조적으로 `ProcessedIndexStore._save_locked`은 tmp+`os.replace` 원자 저장을 사용.
+- **반증 확인:** `load()`가 `JSONDecodeError`를 잡아 기본값으로 폴백하므로 크래시는 안 난다 — 즉 가용성은 지키나 설정 보존은 못 지킨다.
+- **호출/영향 범위:** `SettingsManager.save` ← 설정 UI 저장·마이그레이션·CLI. 영향은 로컬 설정 파일 1개.
+- **권장 수정 방향:** 인덱스 저장과 동일한 tmp+`os.replace` 패턴 적용(10줄 내외).
+- **필요한 회귀 테스트:** 기록 중 예외 주입(디스크 가득 모의) 후 기존 설정 파일 바이트 동일 단언, 손상 JSON 배치 후 기본값 부팅 단언.
+
+### [ISSUE-004] `getsize` 실패 시 대용량 차단이 조용히 우회
+
+- **위치:** `opencv/photo_cropper/core/batch/_single_file.py` L79–93
+- **우선순위:** Low
+- **신뢰도:** Confirmed (코드 확정)
+- **문제:** `max_image_size_mb` 검사의 `os.path.getsize`가 예외(권한·경합·일시적 FS 오류)면 `except Exception: pass`로 검사를 통과한다. 구 코어는 작은 이미지를 거부하지만 거대 이미지는 그대로 처리되어 성능 가드 목적이 무너진다.
+- **발생 조건:** getsize 실패 조건 자체가 드묾. 구간의 의도(성능 가드)와 어긋나는 것만 확실.
+- **영향:** 대용량 파일 1건 처리 시 메모리·시간 급증 가능. 보안·무결성 영향 없음.
+- **근거:** L92–93. 대조적으로 같은 파일의 백업 실패(L182–183)는 warning을 남긴다.
+- **반증 확인:** 코어의 최소 크기 거부는 별개 하한이라 상한 우회를 못 막는다. `lookup` 경로의 인덱스는 이 분기와 무관.
+- **호출/영향 범위:** `_process_single_file` ← 배치 전체 진입점. 영향은 해당 파일 1건.
+- **권장 수정 방향:** `except`에서 warning 로그 + 해당 파일을 SKIPPED(또는 FAILED)로 처리, 또는 설정에 `max_size_on_stat_failure` 정책 추가.
+- **필요한 회귀 테스트:** getsize 강제 실패 주입 시 스킵/warning 발생 단언.
+
+### [ISSUE-005] 취소 exit 130이 실패 카운트를 덮고 문서에도 없음
+
+- **위치:** `opencv/photo_cropper/cli_support/batch_runner.py` L185–193
+- **우선순위:** Low
+- **신뢰도:** Confirmed (코드 확정)
+- **문제:** `fatal(1) → cancelled(130) → failed>0(1)` 순서라 Ctrl+C 취소와 동시에 실패 파일이 있으면 130만 반환된다. README·CLI 도움말·docs 어디에도 130과 우선순위가 문서화되어 있지 않다(감사 시점 `130` 언급 없음 확인).
+- **발생 조건:** 취소 시점에 실패 파일 존재. 자동화 스크립트에서 흔함.
+- **영향:** CI/스크립트가 "부분 실패"를 인지 못 하고 취소로만 처리. 데이터 영향 없음.
+- **근거:** L190–193. summary 출력은 있으나 exit code에는 미반영.
+- **반증 확인:** 혼합 케이스는 `_test_cli_cancel_with_failed_still_returns_130`(failed=2 + 취소 → 130 + summary에 `failed=2`)으로 보장됨. 동작 자체는 테스트로 잠겨 있고 빠진 것은 문서화뿐이므로, 수정 범위는 README 종료 코드 표 추가로 축소되었다(2026-11-29 반영됨).
+- **호출/영향 범위:** CLI `process_batch` 반환값 → 셸·CI. GUI/Watch 무관.
+- **권장 수정 방향:** 문서에 우선순위 표 추가, 또는 summary에 failed>0 병기 + `--strict` 계열 옵션에서 혼합 시 1 반환.
+- **필요한 회귀 테스트:** cancelled=True + failed=2 혼합 progress로 exit code·stderr summary 단언.
+
+### [ISSUE-006] OpenCV 5에서 DNN 얼굴 설정이 조용한 no-op
+
+- **위치:** `opencv/photo_cropper/core/face/detector.py` `_load_dnn_detector` (가드 추가됨), 설정 UI 문구 `settings.face_use_dnn` ("DNN 얼굴 감지 사용 (초기 모델 다운로드)")
+- **우선순위:** Low
+- **신뢰도:** Confirmed (런타임 실측)
+- **문제:** OpenCV 5에서 `readNetFromCaffe`가 제거되어 `use_dnn=True`여도 모델 다운로드 없이 Haar로 폴백한다(로그 warning 1줄). 설정 UI·i18n 문구는 여전히 "다운로드 후 정밀 검출"을 약속하므로 사용자는 DNN이 도는 줄 안다. 기능 실패는 아니나(폴백이 정상 동작함을 실측) 안내 불일치다.
+- **발생 조건:** OpenCV 5 환경에서 DNN 얼굴 감지 ON. 현재 기본 의존성이므로 모든 신규 설치 해당.
+- **영향:** 기대 정확도 미달을 사용자가 인지 못 함. 크래시·오작동 없음.
+- **근거:** 임시 venv 실측 — `FaceDetector(use_dnn=True)` → warning + `_dnn_net None` + 정상 Haar 결과.
+- **반증 확인:** `_test_face_dnn_fallback_when_download_fails`가 폴백 계약을 보장. 문제는 계약이 아니라 문구.
+- **호출/영향 범위:** 설정 UI 체크박스·CLI `--face-dnn`·`ai_metadata` 경로. 영향은 얼굴 검출 정확도 기대치.
+- **권장 수정 방향:** YuNet(`FaceDetectorYN`, 5.x 내장·~230KB ONNX 번들 가능) 백엔드 교체 시까지 문구를 "정밀 얼굴 감지 (OpenCV 5에서는 Haar 사용)"로 수정, 또는 5.x에서 체크박스 비활성화 + 툴팁 안내.
+- **필요한 회귀 테스트:** 5.x 환경에서 `use_dnn=True` 생성 시 반환되는 backend 식별자 단언(문구·로그와 일치).
+
+### [ISSUE-007] 라이브러리 기록 실패 시 job 이력 공백 (의도적이나 추적 공백)
+
+- **위치:** `opencv/photo_cropper/cli_support/batch_runner.py` L107–118, L127–140
+- **우선순위:** Low
+- **신뢰도:** Confirmed (코드 확정)
+- **문제:** `get_library_repository()` 또는 `create_job` 실패 시 warning 1줄 후 배치는 기록 없이 계속된다. 최종화 실패도 warning만 남는다. 크롭 결과물 자체는 정상이라 가용성 우선 설계이나, 작업 이력·리뷰 큐에 공백이 생긴다.
+- **발생 조건:** DB 잠금·디스크 문제·권한 오류. 드묾.
+- **영향:** 처리 결과는 있으나 이력DB에 job 없음 → "작업 기록" 메뉴와 실제 처리 불일치.
+- **근거:** L115–118, L139–140. 예외를 삼키되 로그는 남긴다.
+- **반증 확인:** 콘솔 warning + BatchProgress 자체 통계는 유지되므로 완전 침묵은 아니다. DB 트랜잭션 자체는 블록 단위 커밋으로 안전(§2 참조).
+- **호출/영향 범위:** CLI 배치 경로. GUI 배치는 `ui/main/actions/batch.py`의 별도 finalize 경로(동일 패턴 여부 미확인 — §8 테스트로 커버).
+- **권장 수정 방향:** 현행 유지 가능. 단 summary에 "job 기록 안 됨" 명시 + GUI 경로 동일 여부 확인 후 통일.
+- **필요한 회귀 테스트:** DB 경로를 읽기전용으로 만든 CLI 실행 → exit 0 + warning + 결과물 존재 + job 부재 단언.
+
+### [ISSUE-008] 멀티포토 예외 시 단일 모드 조용한 재처리
+
+- **위치:** `opencv/photo_cropper/core/batch/_single_file.py` L185–217
+- **우선순위:** Low
+- **신뢰도:** Likely (폴백 경로 확정, 중복 기록 조건부)
+- **문제:** `_process_multi_photo`가 출력 파일 기록 후 예외를 던지면 `except`에서 warning 후 단일 모드로 처음부터 재처리한다. 동일 입력이 두 모드로 처리되어 출력이 덮어쓰여지고(단일 모드 파일명 규칙), 사용자는 멀티 분할 실패를 warning 1줄로만 알게 된다.
+- **발생 조건:** 멀티 처리 후반부 예외(디스크·메모리·특이 윤곽). 드묾.
+- **영향:** 중복 연산 + 멀티 분할 결과 소실 가능. 원본 불변.
+- **근거:** L198–215(성공 시에만 인덱스 기록) + L216–217(예외 시 단일 폴백).
+- **반증 확인:** `skip_processed` 조회는 이미 통과한 시점이라 재처리를 막지 못한다. 단 단일 모드도 실패하면 FAILED로 정상 집계.
+- **호출/영향 범위:** multi_photo ON 배치. 영향은 해당 입력 1건.
+- **권장 수정 방향:** 멀티 예외 시 단일 폴백 전에 부분 출력을 `PARTIAL`로 기록하거나, 폴백을 설정 토글(`multi_fallback_to_single`)로 분리.
+- **필요한 회귀 테스트:** 멀티 후반 예외 주입 → 단일 재처리 여부·최종 상태값 단언.
+
+## 5. Potential Functional Gaps
+
+### Confirmed Gap
+
+- **verify 게이트가 `tests/test_ui_fluent.py`를 실행하지 않음** — `scripts/verify.*`는 `tests/test_path_validation.py` 1개 파일만 실행한다. `test_selftest_registry.py`는 `@pytest.mark.selftest`(opt-in, 느림)라 제외가 합리적이지만, 빠르고 QApplication 불필요한 `test_ui_fluent.py`(디자인 토큰·테마)는 게이트에 포함될 수 있는데 빠져 있다. UI 회귀가 CI를 통과한다.
+
+### Likely Gap
+
+- **그림자·조명 불균일 제거 없음** — 문서 스캔 표준 기법(dilate→medianBlur 배경 추정→정규화, 순수 main-module cv2로 5.x 호환)이 없다. CLAHE·노이즈제거·스크래치 inpaint·화이트밸런스 계열은 존재. 스캐너 광원 얼룩·그림자가 있는 입력에서 검출률 저하 가능. 버그가 아니라 기능 부재로 분류.
+- **YuNet 마이그레이션 미착수** (전회 의존성 감사 후속) — Caffe DNN은 5.x에서 영구 no-op(ISSUE-006). `FaceDetectorYN`은 5.x 내장·~230KB ONNX로 오프라인 번들이 가능하고 눈 랜드마크 5점까지 제공해 eye-cascade 대체까지 가능. 별도 spec 필요.
+
+### 추정
+
+- **CI 매트릭스 Python 3.11 단일** (전회 후속) — 4.x 시절 잔재. contrib 5.x는 abi3 휠이라 3.11~3.15 모두 설치 가능(PyPI 메타데이터 확인). 3.12/3.13 추가는 로컬 검증 후 가능. 당장 고장은 아님.
+- **프로젝트 `.venv` 깨짐** (전회 후속) — `opencv/.venv`의 베이스 인터프리터(`pythoncore-3.14-64`)가 사라져 실행 불가. CI·감사 실행과 무관하나 로컬 개발 진입 장벽. Python 3.15 + 신 requirements로 재생성 요망.
+- **Watch 삭제→재생성 레이스의 known 집합 잔류** — `_process_pending_files`에서 emit 전 삭제된 파일은 건너뛰지만 `_known_files`에는 남는다. 이후 같은 경로 재생성 + 디렉터리 이벤트 조합에 따라 신규로 인식 못 할 여지. 재현 조건이 까다로워 추정으로만 기록.
+- **구 `;opencv/` 잔재** (`build/`, `dist/`, 구 `photo_cropper/` 스냅샷) — 런타임 무관(dead, 6월 리네임 잔재). 에이전트가 구 코드를 참조할 위험 + 디스크 낭비. 정리 권장.
+
+## 6. Documentation Mismatches
+
+없다고 하지 않는다 — 다음 3건이 확인되었다.
+
+1. **`opencv/CLAUDE.md` 의존성 블록이 구버전** (Confirmed) — `opencv-python>=4.14,<5` 표기. 현재 `requirements.txt`는 `opencv-contrib-python>=5.1,<6`. 전회 의존성 전환 시 CLAUDE.md 갱신 누락.
+2. **`CONTRIBUTING.md` 검증 파이프라인 설명이 구버전** (Confirmed) — "Runs: `compileall` → `selftest` → `pytest` → `pyright`"라 적혀 있으나 실제 `scripts/verify.*`는 ruff 단계가 추가되었다. 같은 파일의 pytest 예시(`tests/test_path_validation.py`)는 현행과 일치.
+3. **DNN 얼굴 감지 문구 vs 5.x 현실** (Confirmed, ISSUE-006 참조) — 설정 UI·i18n·CLI 도움말이 "모델 다운로드 후 정밀 검출"을 약속하나 5.x에서는 항상 Haar 폴백.
+
+이 외 README의 기능 설명·단축키·메뉴 구성은 코드와 대체로 일치했고, `AGENTS.md`의 spec 포인터(`specs/001-photoscan-verify-gate`, `tasks.md` 부재 명시)는 실측과 일치했다.
+
+## 7. Recommended Fix Plan
+
+실제 코드는 수정하지 않는다. 아래는 우선순위 순 작업 제안이다.
+
+### Phase 1 — Immediate (Watch 생명주기)
+
+1. ISSUE-001: `AutoProcessor` 세대 카운터 + stale 결과 폐기 (+ 회귀 테스트 2건).
+2. ISSUE-002: 주기적 재스캔 타이머 또는 `error_occurred` 임계치 기반 전체 재스캔 (+ 회귀 테스트).
+3. ISSUE-003: `SettingsManager.save` 원자 저장 (tmp+replace, 인덱스 저장과 동일 패턴).
+
+### Phase 2 — Stability (예외·입력·상태·문서)
+
+4. ISSUE-004: getsize 실패 시 스킵+경고 정책화.
+5. ISSUE-005: exit code 우선순위 문서화(README/CLI help) + 혼합 케이스 selftest.
+6. ISSUE-006: 5.x DNN 문구 정정(또는 체크박스 비활성화). YuNet은 별도 spec으로 분리.
+7. ISSUE-007: summary에 job 기록 여부 명시. GUI finalize 경로 동일 패턴인지 확인.
+8. ISSUE-008: 멀티→단일 폴백 시 PARTIAL 기록 또는 토글 분리.
+9. 문서 불일치 3건 수정(CLAUDE.md 의존성, CONTRIBUTING 파이프라인).
+10. verify 게이트에 `tests/test_ui_fluent.py` 추가(빠르고 headless 안전).
+
+### Phase 3 — Structural (후속 spec 대상)
+
+11. YuNet 번들 DNN 백엔드 (Caffe 경로 대체, eye-cascade 대체 검토 포함).
+12. 그림자·조명 불균일 제거 파이프라인 (설정 토글 + selftest).
+13. CI 매트릭스 3.12/3.13 확대 + 깨진 프로젝트 `.venv` 재생성 + `;opencv/` 잔재 정리.
+14. `get_review_item`의 전건 스캔(L261–268, LIMIT 2000 로드 후 선형 탐색) — 기능상 무해하나 쿼리 1건으로 축소 가능. 측정 후 판단.
+
+## 8. Test Recommendations
+
+게이트 현황: `verify.*` = compileall + selftest(전체) + pytest 1파일 + ruff + pyright. 아래는 파일·조건·기대값을 명시한 추가 제안이다.
+
+### Unit
+
+- `test_ui_fluent.py`를 verify 게이트에 포함 (입력: 없음, 기대: 전원 통과 <5s, headless).
+- 설정 손상 JSON → `SettingsManager.load()` 기본값 폴백 (입력: 잘린 settings.json, 기대: 예외 없이 `AppSettings()` + error 로그).
+- 설정 저장 원자성 (입력: 기록 중 `OSError` 주입, 기대: 기존 파일 바이트 불변 + `False` 반환).
+- exit code 혼합 (입력: cancelled=True, failed=2 progress, 기대: 130 + summary에 failed 병기 — 문서 정책 확정 후).
+- `validate_settings` — `failed_folder_name=".."`, `"CON"`, 분류 폴더 예약어 (입력: 변조 settings, 기대: issue key별 차단).
+
+### Integration
+
+- Watch stop→restart 경합 (입력: 2s 지연 콜백 처리 중 stop→start, 기대: 구 결과 미반영 + 신 세션 지표 오염 없음).
+- Watch 이벤트 유실 복구 (입력: 신호 차단 + 파일 투입, 기대: 재스캔 주기 내 처리).
+- CLI 읽기전용 DB (입력: `PHOTOCROPPER_LIBRARY_DB` 읽기전용 경로, 기대: exit 0 + 결과물 존재 + job 부재 + warning).
+- 멀티 후반 예외 (입력: `_process_multi_photo` 후반 raise 주입, 기대: 최종 상태·출력 경로 정책과 일치).
+- Offline DNN (입력: `PHOTOCROPPER_OFFLINE=1` + `use_dnn=True`, 기대: 다운로드 시도 없음 + Haar 결과).
+
+### End-to-End
+
+- GUI/CLI/Watch 동일 입출력 계약: recursive + output-in-input 차단이 세 경로에서 동일 에러로 거부됨.
+- `skip_processed` + `partial` 인덱스 왕복: 부분 저장 → 재실행 시 재처리 + warning, 성공 저장 → 스킵.
+- 분류 폴더 locale 변경 → signature 변경 → 재처리 (서명 민감도).
+
+### Concurrency
+
+- 배치 `--jobs N` 병렬 처리에서 출력 예약 락(`_output_reservation_lock`) 경합 시 파일명 충돌 없음(동일 입력 N회 동시 투입).
+- Watch 고속 연속 투입(100개瞬時) 시 큐·지표 정합성.
+
+### Regression
+
+- synthetic no-photo accurate 모드 false positive 회귀 (기존 selftest 유지).
+- EXIF 회전·unicode 경로·grayscale 워터마크 (기존 io_enhance 계열 유지).
+- Pillow 13 / numpy 2.5 / contrib 5.x 조합 selftest 전체 (이번 감사에서 통과 — 게이트로 유지).
+
+### Platform-specific
+
+- Linux headless(`QT_QPA_PLATFORM=offscreen`)에서 Qt selftest 전원 통과 (CI에서 이미 수행 중 — 유지).
+- Windows 예약어·대소문자 경로, 긴 경로(`\\?\` 아님)에서의 출력·인덱스·DB 경로 처리.
+- NAS/이동식 미디어 감시 1시간 soak + 재스캔 동작 확인 (ISSUE-002 수정 후).
+
+## 9. Final Assessment
+
+| 영역 | 평가 | 근거 |
+|---|---|---|
+| Functional Correctness | Good | 핵심 크롭·배치·CLI·라이브러리 경로 selftest+131 pytest 통과, 폴백 계약 selftest 보유 |
+| Runtime Stability | Acceptable | Watch 생명주기 경합 2건이 조건부로 안정성 저하, 그 외 가드·타임아웃·폴백 양호 |
+| Data Integrity | Good | SQLite WAL+트랜잭션+파라미터 쿼리, 인덱스 원자 저장, 출력 전 검증. 손상 가능 경로 없음 |
+| Error Resilience | Good | 폴백 4종(Haar/DNN·단일/멀티·기본값 설정·최종화 경고) 동작 확인, 남은 것은 조용한 우회 2건 |
+| Cross-platform Robustness | Acceptable | Windows 실측 통과, Linux CI 존재. Watch의 FS 의존 실패 모드가 미흡 |
+| Test Confidence | Good | selftest 전체 + pytest 131 + ruff + pyright 0. 느린 registry는 opt-in, UI fluent는 게이트 밖(갭) |
+
+**먼저 수정할 문제 3개:** (1) Watch stale worker 세대 구분 — ISSUE-001, (2) 감시 유실 복구 재스캔 — ISSUE-002, (3) 설정 저장 원자화 — ISSUE-003.
+
+## 10. 이전 감사(2026-06-29) 조치 상태 업데이트
+
+| 구 권고 | 상태 |
+|---|---|
+| `;opencv/` → `opencv/` 리네이밍 | 완료 (잔재 `build/`·`dist/`만 남음 — §5 추정) |
+| `scripts/verify.ps1`/`.sh` | 완료 (+ 이번에 ruff 단계 추가됨) |
+| selftest 러너 개선 | 완료 (이름 출력·필터·traceback) |
+| winotify pyright 호환 | 완료 (감사 시점 pyright 0 errors) |
+| Git + CI | 완료 (git 존재, `verify.yml` Win+Linux) |
+| 싱글톤 reset + env 오버라이드 | 완료 (`test_reset`, `PHOTOCROPPER_LIBRARY_DB`, `PHOTOCROPPER_OFFLINE`) |
+| pytest + `tests/` | 완료 (3개 파일, 131 테스트) |
+| `CONTRIBUTING.md` | 완료 (단 ruff 단계 문구만 구버전 — §6) |
+| 문서 동기화 | 부분 완료 (CLAUDE.md 의존성 블록이 이번 전환에서 다시 어긋남 — §6) |
+| 벤치마크 synthetic CI 게이트 | 부분 완료 (라벨 없으면 skip 유지) |
+| DetectionPipeline·프리셋 | 완료 |
+| `getsize` silent pass | **미해결** — 본 감사 ISSUE-004로 승격 |
+| CLI 130 vs failed 우선순위 | **미해결** — 본 감사 ISSUE-005로 승격 (여전히 미문서) |
+| DNN 최초 실행 네트워크 의존 | **변화** — 5.x에서 Caffe 경로 자체가 소멸, 조용한 Haar 폴백으로 전환 (ISSUE-006). `PHOTOCROPPER_OFFLINE` 가드는 유효 |
+| 싱글톤 격리 | 완료 (reset 헬퍼 + 테스트 주입). 잔여 Watch 경합은 싱글톤이 아닌 생명주기 문제 |
+| selftest 모듈 패치 | 완료 (try/finally + registry 유지). 패치 실패 시 오염 가능성은 구조적으로 잔존하나 미발현 |
 
 ---
 
-### 3.4 pyright 검증 기준과 문서 불일치 (winotify)
+*감사 수행: 2026-11-29 | 코드 수정 없음. 검증 실행: compileall OK · selftest SELFTEST OK · pytest 131 passed · ruff clean · pyright 0 errors (모두 현재 트리에서 실행). CodeGraph MCP 대신 동등 CLI(`codegraph explore`)를 사용했다.*
 
-* **위치:** `;opencv/photo_cropper/utils/system_notification.py` L28–29, `pyrightconfig.json`, `README.md` L518·L559
-* **문제:** 런타임은 `try/except ImportError`로 winotify 없이 동작하지만, pyright는 top-level `from winotify import ...`를 **missing import**로 보고합니다. README/CLAUDE는 "0 errors / 0 warnings"를 주장합니다.
-* **영향:** 클린룸/리눅스 CI에서 `pyright`가 실패해 문서화된 검증 기준을 통과할 수 없습니다. 에이전트가 "검증 완료"를 잘못 판단할 위험.
-* **근거:** 이번 실행 `pyright --project pyrightconfig.json` → `reportMissingImports` 1건. `requirements.txt`는 winotify를 Windows 전용 optional로 선언.
-* **권장 수정 방향:** `TYPE_CHECKING` 분기, `pyrightconfig.json`의 `reportMissingImports: none` 또는 stub 패키지, CI에서 Windows 전용 extra 설치 명시.
-* **우선순위:** **High** (자동화 게이트)
+## 11. 조치 기록 (2026-11-29 — 본 감사 제안 전체 반영)
 
----
+사용자 요청으로 §4·§5·§6·§7의 전 항목을 구현했다. 검증은 재생성된 프로젝트 venv(Python 3.15.2, 신 requirements 전체 설치)에서 실행: **compileall OK · selftest SELFTEST OK · pytest 142 passed(신규 11건 포함) · ruff clean · pyright 0 errors**.
 
-### 3.5 전역 싱글톤이 테스트·에이전트 격리를 약화
+| 항목 | 조치 |
+|---|---|
+| ISSUE-001 | `AutoProcessor` 세대 카운터 + stale 결과 폐기 (`auto_processor.py`). 테스트 1건 추가 |
+| ISSUE-002 | `FolderWatcher.rescan_known_directories()` + 60s 주기 재스캔 타이머. 테스트 1건 추가 |
+| ISSUE-003 | `SettingsManager.save` tmp+`os.replace` 원자 저장. 테스트 1건 추가 |
+| ISSUE-004 | getsize 실패 시 SKIPPED+warning (조용한 우회 제거). 테스트 1건 추가 |
+| ISSUE-005 | 동작은 테스트로 잠겨 있었음을 확인(§4 정정). README 종료 코드 표 추가로 문서화 완료 |
+| ISSUE-006 | **YuNet 백엔드로 해소**: `detect_yunet.py` 신규 + `FaceDetector`가 YuNet(5.x/4.x)→Caffe(4.x)→Haar 순으로 선택. eye 랜드마크가 있으면 Haar eye cascade 건너뜀. 툴팁은 backend 유무에 따라 분기. 테스트 4건 추가 |
+| ISSUE-007 | job 기록 불가 시 stderr NOTE 명시. 테스트 1건 추가 |
+| ISSUE-008 | `multi_photo.fallback_to_single` 설정 추가(기본 True, 기존 동작 유지). 테스트 1건 추가 |
+| 문서 불일치 3건 | CLAUDE.md 의존성 블록·CONTRIBUTING 파이프라인 갱신, DNN 문구 backend 분기 |
+| verify 게이트 | `tests/test_ui_fluent.py` 추가 (19 passed 확인) |
+| YuNet (Likely Gap) | 구현 완료. 모델 SHA-256 검증 다운로드 + 오프라인 폴백. 실측: backend=yunet 로드·검출 정상 |
+| 그림자 제거 (Likely Gap) | `normalize_illumination()` + `smart_enhancement.normalize_lighting` opt-in(기본 off) + 배치 파이프라인 연결. 테스트 1건 추가 |
+| CI 매트릭스 | 3.11 → 3.11/3.12/3.13 (contrib abi3 휠 근거) |
+| 깨진 `.venv` | Python 3.15로 재생성 + requirements-dev 전체 설치 |
+| `;opencv/` 잔재 | 삭제 (build/ 355+dist/스냅샷·`__pycache__`, 미추적·gitignore 지정 레거시) |
+| `get_review_item` 전건 스캔 | `WHERE id = ?` 직접 조회로 변경 (기존 review 테스트로 계약 검증) |
 
-* **위치:**
-  - `core/library/repository.py` L114–121 (`get_library_repository`)
-  - `core/image_classifier.py` (`get_classifier`)
-  - `core/face/detector.py` (`get_face_detector`)
-  - `core/smart_enhancer.py`, `utils/processing_log.py`, `i18n/catalog/manager.py`
-* **문제:** 프로세스 수명 동안 단일 인스턴스를 공유하며 reset API가 없습니다. selftest 대부분은 temp `LibrarySqliteStore`를 주입하지만, CLI/GUI 런타임 경로는 `get_library_repository()`로 **사용자 APPDATA 하위 SQLite**에 씁니다.
-* **영향:** 테스트 순서 의존, 병렬 실행 불가, 에이전트 로컬 DB 오염. CodeGraph도 `JobOrchestrator`/`process_single`에 대해 "no covering tests found"를 표시(커스텀 네이밍·인덱스 한계).
-* **근거:**
-
-```114:121:;opencv/photo_cropper/core/library/repository.py
-_repository_instance: Optional[LibraryRepository] = None
-
-def get_library_repository() -> LibraryRepository:
-    global _repository_instance
-    if _repository_instance is None:
-        _repository_instance = LibraryRepository()
-    return _repository_instance
-```
-
-* **권장 수정 방향:** `reset_*_for_tests()` 또는 DI 컨테이너, CLI에 `--library-db` 오버라이드, 테스트 fixture에서 env+singleton 초기화.
-* **우선순위:** **Medium**
-
----
-
-### 3.6 selftest의 모듈 패치가 실패 시 프로세스 상태 오염 가능
-
-* **위치:** `selftests/batch_cli.py` L965–982, L1019–1041, L1097–1113
-* **문제:** `batch_mod.BatchProcessor = FakeProcessor`로 모듈 전역을 교체합니다. `finally`로 복원하지만, **assert 실패·프로세스 kill 시 복원 누락** 가능.
-* **영향:** 후속 테스트 또는 동일 프로세스 재실행에서 실제 `BatchProcessor` 대신 Fake가 남아 오작동(추정: 낮은 확률이나 디버깅 어려움).
-* **근거:** monkeypatch 패턴 3곳, try/finally는 assert 전 중간 예외에만 안전.
-* **권장 수정 방향:** `unittest.mock.patch` 컨텍스트 매니저 또는 pytest fixture autouse teardown.
-* **우선순위:** **Medium**
-
----
-
-### 3.7 CLI 종료코드 우선순위: 취소(130)가 실패(1)보다 우선
-
-* **위치:** `cli_support/runtime.py` L540–551
-* **문제:** `fatal_error` → `cancelled(130)` → `failed>0(1)` 순입니다. 사용자가 Ctrl+C로 취소했지만 이미 일부 파일이 실패한 경우 **exit 130**이 반환되고 `failed>0`은 무시됩니다.
-* **영향:** CI/스크립트가 "취소"와 "부분 실패"를 구분하지 못할 수 있습니다. 문서는 취소 130을 명시하므로 의도일 수 있으나 자동화 소비자에게 함정.
-* **근거:**
-
-```540:551:;opencv/photo_cropper/cli_support/runtime.py
-    if bool(getattr(progress, "fatal_error", False)):
-        ...
-        return 1
-    if cancelled:
-        return 130
-    if progress.failed > 0:
-        return 1
-```
-
-* **권장 수정 방향:** 문서에 "cancelled 시 failed 무시" 명시, 또는 `130` + stderr에 failed 카운트 항상 출력(이미 summary 있음). 엄격 모드 `--strict-cancel` 검토.
-* **우선순위:** **Medium**
-
----
-
-### 3.8 DNN 얼굴 모델 최초 사용 시 네트워크 의존
-
-* **위치:** `core/face/detector.py` L209–268 (`urllib.request.urlopen`, 20s timeout)
-* **문제:** DNN 모델이 로컬 캐시에 없으면 GitHub raw URL에서 다운로드 시도. 샌드박스/오프라인 환경에서는 Haar 폴백으로 전환(selftest `_test_face_dnn_fallback_when_download_fails` 존재).
-* **영향:** 첫 실행 지연·네트워크 실패 로그·에이전트 환경에서 예측 불가 지연. 기능상 치명적이지는 않음.
-* **근거:** `_download_file_atomic`, `_ensure_dnn_models` 구현 및 selftest 폴백 검증.
-* **권장 수정 방향:** 모델 번들링(선택), `PHOTOCROPPER_OFFLINE=1` env, CI에서 사전 캐시 시드.
-* **우선순위:** **Low–Medium**
-
----
-
-## 4. Potential Functional Gaps
-
-### 4.1 확실한 갭
-
-| 항목 | 설명 |
-|------|------|
-| 통합 verify 스크립트 부재 | README에 검증 명령이 분산되어 있으나 단일 `make verify`/`scripts/verify` 없음 |
-| CodeGraph 인덱스 미커밋 | `.codegraph/`가 gitignore — 에이전트가 구조 분석 MCP 없이는 grep/Read에 의존 |
-| 벤치마크 데이터셋 미포함 | `photo_cropper.benchmark`는 라벨 포맷만 제공, 실사진 데이터 없음 — 정밀도 회귀 자동화 제한 |
-| PyInstaller `unittest` 제외 | spec에서 unittest/pytest 제외 — frozen 빌드에서 테스트 실행 불가(의도적일 수 있음) |
-
-### 4.2 추정(추가 검증 필요)
-
-| 항목 | 설명 |
-|------|------|
-| **추정:** Linux headless CI에서 일부 Qt selftest 스킵/불안정 | `_ensure_qt_app`은 `QT_QPA_PLATFORM=offscreen` 설정하나, 환경에 따라 PySide6/display 의존 테스트가 flaky할 수 있음 |
-| **추정:** `getsize` 실패 시 max_image_size_mb 우회 | `_single_file.py` L126–127 `except Exception: pass` — 권한/경합 오류 시 대용량 파일이 제한 없이 처리될 수 있음 |
-| **추정:** CLI job tracking 실패 시 조용한 degradation | `process_batch` L470–473에서 library 초기화 실패 시 warning만 남기고 job 기록 없이 진행 — 운영 추적 공백 |
-| **추정:** `backups/` 로컬 폴더 잔존 | gitignore 대상이나 워크스페이스에 구버전 스냅샷 존재 시 에이전트가 잘못된 파일을 참조할 수 있음 |
-| **추정:** 취소+실패 혼합 시 exit code 의미 모호 | `_test_cli_cancel_exit_code_130`은 failed=0 케이스만 검증 |
-
-### 4.3 Superpowers TDD 적합성 평가
-
-| 기준 | 상태 |
-|------|------|
-| Red-Green-Refactor 단위 격리 | **미흡** — 통합 selftest 중심, 단일 함수 단위 테스트 거의 없음 |
-| Mock/의존성 주입 | **부분** — BatchProcessor 내부 `_get_classifier` 등 hook은 있으나 공개 DI 아님 |
-| 결정론적 테스트 | **양호** — tempfile·synthetic image·Fake processor 다수 |
-| 빠른 피드백 | **보통** — 전체 selftest ~10s+(환경 의존), 단일 테스트 선택 실행 불가 |
-| 에이전트 친화 문서 | **양호** — CLAUDE.md 상세, 그러나 검증 결과와 실측 불일치 존재 |
-
----
-
-## 5. Recommended Fix Plan
-
-### 1단계 (즉시 수정): 자동화 차단·치명적 환경 문제
-
-1. **`verify` 스크립트 추가** — OS별 `;opencv` 진입 + `compileall` + `selftest` + `pyright` 일괄 실행, 실패 시 exit code 표준화
-2. **pyright winotify 오류 해결** — import 가드 또는 config 조정으로 문서 주장(0 errors)과 일치
-3. **Git 저장소 초기화** — worktree/브랜치 격리 가능하게 함
-4. **selftest 러너 개선** — 각 테스트명 출력, 실패 시 `test.__name__` + traceback 보존
-
-### 2단계 (안정성 개선): 크로스 플랫폼·격리
-
-1. **싱글톤 reset / 테스트 DB 경로 오버라이드** — `PHOTOCROPPER_LIBRARY_DB`, `reset_library_repository_for_tests()`
-2. **경로 리네이밍 검토** — `;opencv` → `opencv` (breaking이지만 장기 자동화 ROI 큼)
-3. **GitHub Actions** — Windows + Linux matrix, OpenCV·PySide6 설치, selftest headless
-4. **CLI exit code 문서화 보강** — cancelled vs failed vs fatal 우선순위 표 추가
-5. **모듈 패치 → mock.patch 전환**
-
-### 3단계 (구조 및 TDD 개선): 장기 Superpowers 정합성
-
-1. **pytest 점진 도입** — `selftests/`를 `tests/`로 migration, `-k` 선택 실행
-2. **핵심 순수 함수 단위 테스트 분리** — `path_validation`, `processed_index`, `naming_rules`, `BatchRuntimeFlow`
-3. **CodeGraph 인덱스 생성 문서화** — `codegraph build` 또는 MCP setup을 CONTRIBUTING에 명시
-4. **벤치마크 CI (선택)** — synthetic labels + 소형 fixture로 IoU 회귀 게이트
-5. **README/CLAUDE 검증 결과 자동 갱신** — verify 스크립트 출력을 릴리스 체크리스트에 연동
-
----
-
-## 6. Test Recommendations
-
-에이전트가 안전하게 Red-Green-Refactor를 돌리려면 아래 시나리오를 **pytest parametrized** 또는 selftest 신규 항목으로 추가하는 것을 권장합니다.
-
-### 6.1 배치·CLI 계약
-
-| # | 시나리오 | 기대 결과 |
-|---|----------|-----------|
-| 1 | recursive batch, output이 input 내부 | 시작 차단, GUI/CLI/Watch 동일 error_code |
-| 2 | explicit file list에 missing 1건 포함 | 전체 preflight 차단, queued job 없음 |
-| 3 | output path가 파일(디렉터리 아님) | `fatal_error=True`, CLI exit 1 |
-| 4 | partial_success만 존재 | 기본 exit 0, `--strict-partial` exit 1 |
-| 5 | **취소 + failed>0 혼합** | exit code 정책 문서화 및 assertion 추가 |
-| 6 | invalid `failed_folder_name` (`..`, `CON`) | settings/CLI exit 2, classify 진입 차단 |
-
-### 6.2 Watch·동시성
-
-| # | 시나리오 | 기대 결과 |
-|---|----------|-----------|
-| 7 | stop 후 queued callback 진입 | `CANCELLED`, 출력 파일 미생성 |
-| 8 | overwrite 동일 경로, mtime/size 불변 | 재큐잉 없음 |
-| 9 | overwrite, signature 변경 | `fileChanged` 재처리 |
-| 10 | Watch 중 `move_failed_files` | snapshot에서 False 강제 |
-
-### 6.3 상태·데이터 흐름
-
-| # | 시나리오 | 기대 결과 |
-|---|----------|-----------|
-| 11 | `skip_processed` + `partial` 인덱스 | skip 아님, warning 후 재처리 |
-| 12 | 분류 폴더 locale 변경 시 signature | skip 판정 달라짐 |
-| 13 | 멀티포토 partial 저장 | `PARTIAL_SUCCESS`, index `status=partial` |
-| 14 | `get_library_repository()` 두 번 호출 | 동일 인스턴스 (현행) + reset 후 새 인스턴스 (개선 후) |
-
-### 6.4 격리·자동화 인프라 (메타 테스트)
-
-| # | 시나리오 | 기대 결과 |
-|---|----------|-----------|
-| 15 | `verify.ps1` / `verify.sh` 클린룸 | compileall + selftest + pyright 전부 pass |
-| 16 | winotify 미설치 Linux | pyright pass (import guard 후) |
-| 17 | `QT_QPA_PLATFORM=offscreen` only | Qt selftest 전부 pass |
-| 18 | 단일 테스트 `-k test_cli_cancel` | 1건만 실행, <2s (pytest 도입 후) |
-
-### 6.5 회귀 방지 (이미지 처리)
-
-| # | 시나리오 | 기대 결과 |
-|---|----------|-----------|
-| 19 | synthetic no-photo accurate 모드 | false positive 회귀 없음 (기존 `_test_no_photo_false_positive_regression` 유지) |
-| 20 | unicode 경로 워터마크 이미지 | `load_image_unicode` 성공 |
-| 21 | grayscale + image watermark | 채널 오류 없음 |
-| 22 | `perspective_correct=false` manual preview vs save | 동일 shape |
-
----
-
-## 부록: CodeGraph 분석 메모
-
-- `.codegraph/`는 워크스페이스에 없으나 MCP `codegraph_explore`는 `;opencv` 경로에 대해 정상 동작(로컬 인덱스가 MCP 서버 측에 존재하는 것으로 추정).
-- Blast radius 경고(`process_single`, `validate_settings` 등 "no covering tests found")는 **pytest 네이밍 미인식**에 가깝고, 실제로는 homonym selftest가 존재함. 에이전트는 CodeGraph 경고만으로 테스트 부재를 단정하지 말 것.
-
----
-
-*감사 수행일: 2026-06-29 | 감사자 역할: Superpowers Reviewer | 코드 수정 없음 (리포트만 작성)*

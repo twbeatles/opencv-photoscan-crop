@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ....core.face.model_store import is_yunet_available
 from ....core.settings_model import CLASSIFICATION_CATEGORY_KEYS
 from ....i18n.catalog import get_category_folder_defaults, t
 from ..toggle_switch import ModernToggleSwitch
@@ -79,9 +80,16 @@ def create_ai_settings_tab(self):
     face_layout.addWidget(self.face_detect_enable_check)
 
     self.face_use_dnn_check = QCheckBox("DNN 얼굴 감지 사용 (초기 모델 다운로드)")
-    self.face_use_dnn_check.setToolTip(
-        "활성화 시 더 정확한 얼굴 감지를 시도합니다. 네트워크 실패 시 기본(Haar) 방식으로 자동 전환됩니다."
-    )
+    if is_yunet_available():
+        self.face_use_dnn_check.setToolTip(
+            "활성화 시 더 정확한 얼굴 감지를 시도합니다. 네트워크 실패 시 기본(Haar) 방식으로 자동 전환됩니다."
+        )
+    else:
+        # No DNN backend in this OpenCV build — say so up front instead
+        # of promising a download.
+        self.face_use_dnn_check.setToolTip(
+            "이 OpenCV 빌드에서는 DNN을 사용할 수 없어 기본(Haar) 방식으로 동작합니다."
+        )
     self.face_use_dnn_check.stateChanged.connect(self._on_setting_changed)
     face_layout.addWidget(self.face_use_dnn_check)
 

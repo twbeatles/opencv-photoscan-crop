@@ -3,7 +3,7 @@
 """DNN model acquisition for face detection.
 
 Single responsibility: locate, download (with checksum), and cache the
-OpenCV Caffe face-detector model files. No detection logic here.
+YuNet face-detector model file. No detection logic here.
 """
 
 import hashlib
@@ -12,28 +12,26 @@ import os
 import platform
 import tempfile
 import urllib.request
-from typing import Optional, Tuple
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 
-# DNN model metadata (OpenCV face detector, Caffe)
-DNN_PROTOTXT_URL = (
-    "https://raw.githubusercontent.com/opencv/opencv/master/"
-    "samples/dnn/face_detector/deploy.prototxt"
-)
-DNN_MODEL_URL = (
-    "https://raw.githubusercontent.com/opencv/opencv_3rdparty/"
-    "dnn_samples_face_detector_20180205_fp16/"
-    "res10_300x300_ssd_iter_140000_fp16.caffemodel"
-)
-DNN_PROTOTXT_SHA256 = "dcd661dc48fc9de0a341db1f666a2164ea63a67265c7f779bc12d6b3f2fa67e9"
-DNN_MODEL_SHA256 = "510ffd2471bd81e3fcc88a5beb4eae4fb445ccf8333ebc54e7302b83f4158a76"
-DNN_PROTOTXT_FILENAME = "deploy.prototxt"
-DNN_MODEL_FILENAME = "res10_300x300_ssd_iter_140000_fp16.caffemodel"
+# Shared DNN confidence threshold (YuNet score cutoff).
 DNN_CONFIDENCE_THRESHOLD = 0.55
 
-_MODEL_CACHE: Optional[Tuple[str, str]] = None
+DNN_BACKEND_YUNET = "yunet"
+DNN_BACKEND_HAAR = "haar"
+
+# YuNet face detector (opencv_zoo, ~230KB ONNX). SHA-256 verified
+# 2026-11-29 against the upstream file.
+YUNET_MODEL_URL = (
+    "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+)
+YUNET_MODEL_SHA256 = (
+    "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+)
+YUNET_MODEL_FILENAME = "face_detection_yunet_2023mar.onnx"
 
 
 def get_model_cache_dir() -> str:
@@ -131,50 +129,37 @@ def ensure_model_file(
     return dest_path
 
 
-def ensure_dnn_models() -> Tuple[str, str]:
-    """Ensure DNN model files are available locally."""
-    global _MODEL_CACHE
+def is_yunet_available() -> bool:
+    """Whether the YuNet detector API exists in this OpenCV build."""
+    try:
+        import cv2
+    except Exception:
+        return False
+    return getattr(cv2, "FaceDetectorYN_create", None) is not None
 
+
+def ensure_yunet_model() -> str:
+    """Ensure the YuNet ONNX model file exists locally (verified)."""
     offline = os.environ.get("PHOTOCROPPER_OFFLINE", "").strip().lower()
     if offline in {"1", "true", "yes", "on"}:
-        raise RuntimeError("offline mode: DNN model download disabled")
-
-    if _MODEL_CACHE:
-        ptxt, pmodel = _MODEL_CACHE
-        if is_valid_model_file(ptxt, DNN_PROTOTXT_SHA256) and is_valid_model_file(
-            pmodel, DNN_MODEL_SHA256
-        ):
-            return _MODEL_CACHE
+        raise RuntimeError("offline mode: YuNet model download disabled")
 
     model_dir = get_model_cache_dir()
-    prototxt_path = os.path.join(model_dir, DNN_PROTOTXT_FILENAME)
-    model_path = os.path.join(model_dir, DNN_MODEL_FILENAME)
-
-    prototxt_path = ensure_model_file(
-        prototxt_path,
-        DNN_PROTOTXT_URL,
-        DNN_PROTOTXT_SHA256,
-    )
-    model_path = ensure_model_file(
-        model_path,
-        DNN_MODEL_URL,
-        DNN_MODEL_SHA256,
-    )
-    _MODEL_CACHE = (prototxt_path, model_path)
-    return prototxt_path, model_path
+    model_path = os.path.join(model_dir, YUNET_MODEL_FILENAME)
+    return ensure_model_file(model_path, YUNET_MODEL_URL, YUNET_MODEL_SHA256)
 
 
 __all__ = [
-    "DNN_PROTOTXT_URL",
-    "DNN_MODEL_URL",
-    "DNN_PROTOTXT_SHA256",
-    "DNN_MODEL_SHA256",
-    "DNN_PROTOTXT_FILENAME",
-    "DNN_MODEL_FILENAME",
     "DNN_CONFIDENCE_THRESHOLD",
     "get_model_cache_dir",
     "is_valid_model_file",
     "download_file_atomic",
     "ensure_model_file",
-    "ensure_dnn_models",
+    "is_yunet_available",
+    "ensure_yunet_model",
+    "DNN_BACKEND_YUNET",
+    "DNN_BACKEND_HAAR",
+    "YUNET_MODEL_URL",
+    "YUNET_MODEL_SHA256",
+    "YUNET_MODEL_FILENAME",
 ]

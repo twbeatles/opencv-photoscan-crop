@@ -27,6 +27,7 @@ from .cli_execution import (
     _test_batch_fatal_error_and_cli_exit_code,
     _test_cli_cancel_exit_code_130,
     _test_cli_cancel_with_failed_still_returns_130,
+    _test_cli_job_tracking_failure_warns_and_continues,
     _test_cli_partial_exit_code_rules,
     _test_cli_recursive_output_guard,
     _test_library_repository_singleton_reset,
@@ -72,7 +73,9 @@ from .io_enhance import (
     _test_exif_orientation_normalization,
     _test_grayscale_image_watermark_regression,
     _test_history_record_applied_and_merge,
+    _test_illumination_normalization_flattens_gradient,
     _test_max_image_size_limit_applied,
+    _test_max_image_size_stat_failure_skips_file,
     _test_perspective_toggle_warp_vs_axis_crop,
     _test_recursive_output_paths_preserve_relative_dirs,
     _test_resize_fill_no_upscale_boundary,
@@ -102,6 +105,7 @@ from .library import (
 )
 from .multi_photo import (
     _test_multi_photo_close_gap_split,
+    _test_multi_photo_fallback_toggle,
     _test_multi_photo_merge_distance_and_separate_folders,
     _test_multi_photo_merge_distance_effect,
     _test_multi_photo_perspective_crop_path,
@@ -110,10 +114,14 @@ from .multi_photo import (
 )
 from .preview_face_bench import (
     _test_benchmark_harness_report_contract,
+    _test_dnn_availability_matches_opencv_build,
     _test_face_dnn_fallback_when_download_fails,
     _test_face_rotation_uses_primary_face,
     _test_preview_single_pass,
     _test_preview_widget_contour_redraw_variants,
+    _test_yunet_detector_unit_with_stub,
+    _test_yunet_end_to_end_or_clean_fallback,
+    _test_yunet_eyes_skip_haar_eye_cascade,
 )
 from .settings_ui import (
     _test_classification_folder_default_sentinel_migration,
@@ -127,6 +135,7 @@ from .settings_ui import (
     _test_settings_panel_legacy_custom_alias_and_schedule_once_hint,
     _test_settings_panel_performance_roundtrip,
     _test_settings_path_validation_blocks_invalid_segments,
+    _test_settings_save_is_atomic_on_replace_failure,
 )
 from .watch_coordinator import (
     _test_folder_watcher_file_changed_requeues_only_on_signature_change,
@@ -139,6 +148,8 @@ from .watch_coordinator import (
     _test_watch_mode_processing_disables_failed_file_move,
     _test_watch_process_single_preserves_stop_request,
     _test_watch_readiness_is_owned_by_auto_processor,
+    _test_watch_rescan_picks_up_missed_file,
+    _test_watch_stale_result_dropped_after_restart,
 )
 from .watch_guards_scheduler import (
     _test_batch_actions_block_when_watch_running,
@@ -184,6 +195,8 @@ TESTS = [
     _test_watch_max_wait_roundtrip,
     _test_watch_callback_runs_on_background_worker,
     _test_watch_readiness_is_owned_by_auto_processor,
+    _test_watch_rescan_picks_up_missed_file,
+    _test_watch_stale_result_dropped_after_restart,
     _test_batch_post_pipeline_order,
     _test_skip_processed_with_classification_subfolder,
     _test_perspective_toggle_warp_vs_axis_crop,
@@ -208,6 +221,7 @@ TESTS = [
     _test_settings_panel_legacy_custom_alias_and_schedule_once_hint,
     _test_cli_cancel_exit_code_130,
     _test_cli_cancel_with_failed_still_returns_130,
+    _test_cli_job_tracking_failure_warns_and_continues,
     _test_cli_partial_exit_code_rules,
     _test_batch_fatal_error_and_cli_exit_code,
     _test_library_repository_singleton_reset,
@@ -225,6 +239,7 @@ TESTS = [
     _test_i18n_catalog_placeholder_consistency,
     _test_settings_i18n_literal_binding_coverage,
     _test_history_record_applied_and_merge,
+    _test_illumination_normalization_flattens_gradient,
     _test_crop_accuracy_synthetic,
     _test_order_points_rotated_quad_stable,
     _test_scene_preset_album_enables_multi,
@@ -233,11 +248,17 @@ TESTS = [
     _test_detection_pipeline_composition,
     _test_no_photo_false_positive_regression,
     _test_multi_photo_close_gap_split,
+    _test_multi_photo_fallback_toggle,
     _test_multi_photo_merge_distance_effect,
     _test_multi_photo_perspective_crop_path,
     _test_grayscale_image_watermark_regression,
     _test_max_image_size_limit_applied,
+    _test_max_image_size_stat_failure_skips_file,
+    _test_dnn_availability_matches_opencv_build,
     _test_face_dnn_fallback_when_download_fails,
+    _test_yunet_detector_unit_with_stub,
+    _test_yunet_end_to_end_or_clean_fallback,
+    _test_yunet_eyes_skip_haar_eye_cascade,
     _test_face_rotation_uses_primary_face,
     _test_find_best_contour_uses_score_edge_map,
     _test_accurate_mode_global_rerank_prefers_best_stage,
@@ -245,6 +266,7 @@ TESTS = [
     _test_processing_logger_partial_summary,
     _test_settings_panel_ai_roundtrip,
     _test_settings_panel_algorithm_tuning_roundtrip,
+    _test_settings_save_is_atomic_on_replace_failure,
     _test_benchmark_harness_report_contract,
     _test_library_catalog_import_and_duplicates,
     _test_job_orchestrator_records_variants_and_review_queue,
