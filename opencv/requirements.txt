@@ -27,7 +27,7 @@ numpy>=2.0
 Pillow>=12
 
 # GUI (Qt 6.8 LTS baseline; additive-only APIs used)
-PySide6==6.12.0
+PySide6==6.12.1
 
 # v9.0: Windows notifications (optional)
 winotify>=1.1.0; platform_system == "Windows"
